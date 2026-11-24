@@ -21,9 +21,10 @@ pub(crate) struct EquationFonts {
 }
 
 impl EquationFonts {
-    pub(crate) fn record(&mut self, text: &TextItem, math_family: Option<&str>) {
+    pub(crate) fn record(&mut self, text: &TextItem) -> Option<String> {
+        let math_family = crate::fonts::math_family(&text.font);
         let face = Face {
-            family: Rc::from(math_family.unwrap_or(&text.font.info().family)),
+            family: Rc::from(math_family.as_deref().unwrap_or(&text.font.info().family)),
             math: math_family.is_some(),
         };
         let clusters = self.clusters.get_mut();
@@ -41,6 +42,7 @@ impl EquationFonts {
                 .or_default()
                 .push_back(face.clone());
         }
+        math_family
     }
 
     pub(super) fn emit(&self, span: Span, mut run: MathRunIr, out: &mut Vec<MathNodeIr>) {

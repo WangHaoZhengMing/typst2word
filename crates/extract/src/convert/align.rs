@@ -38,7 +38,7 @@ impl<'a> ExtractorContext<'a> {
         }
 
         let col_w = self.current_column_width_pt();
-        let (count, gutter_pt) = self.active_columns;
+        let (count, gutter_pt) = self.layout.active_columns;
         let (left_bound, right_bound) = if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
             if count > 1 && width <= col_w + 12.0 {
                 let col_idx = (((min_x - gl + 4.0).max(0.0)) / (col_w + gutter_pt).max(1.0)).floor()
@@ -49,16 +49,16 @@ impl<'a> ExtractorContext<'a> {
             } else {
                 (gl, gr.max(gl + 40.0))
             }
-        } else if min_x >= self.content_left_pt - 8.0 {
+        } else if min_x >= self.layout.content_left_pt - 8.0 {
             if count > 1 && width <= col_w + 12.0 {
-                let col_idx = (((min_x - self.content_left_pt + 4.0).max(0.0))
+                let col_idx = (((min_x - self.layout.content_left_pt + 4.0).max(0.0))
                     / (col_w + gutter_pt).max(1.0))
                 .floor() as usize;
                 let col_idx = col_idx.min(count - 1);
-                let col_left = self.content_left_pt + col_idx as f64 * (col_w + gutter_pt);
+                let col_left = self.layout.content_left_pt + col_idx as f64 * (col_w + gutter_pt);
                 (col_left, col_left + col_w)
             } else {
-                (self.content_left_pt, self.content_right_pt)
+                (self.layout.content_left_pt, self.layout.content_right_pt)
             }
         } else {
             (0.0, col_w.max(100.0))
@@ -124,7 +124,7 @@ impl<'a> ExtractorContext<'a> {
             return None;
         }
         let col_w = self.current_column_width_pt();
-        let (count, gutter_pt) = self.active_columns;
+        let (count, gutter_pt) = self.layout.active_columns;
         let left_bound = if let Some((gl, _)) = self.scope.active_group_bounds_pt {
             if count > 1 && width <= col_w + 12.0 {
                 let col_idx = (((min_x - gl + 4.0).max(0.0)) / (col_w + gutter_pt).max(1.0)).floor()
@@ -134,14 +134,15 @@ impl<'a> ExtractorContext<'a> {
             } else {
                 gl
             }
-        } else if count > 1 && min_x >= self.content_left_pt - 4.0 && width <= col_w + 12.0 {
-            let col_idx = (((min_x - self.content_left_pt + 4.0).max(0.0))
+        } else if count > 1 && min_x >= self.layout.content_left_pt - 4.0 && width <= col_w + 12.0
+        {
+            let col_idx = (((min_x - self.layout.content_left_pt + 4.0).max(0.0))
                 / (col_w + gutter_pt).max(1.0))
             .floor() as usize;
             let col_idx = col_idx.min(count - 1);
-            self.content_left_pt + col_idx as f64 * (col_w + gutter_pt)
+            self.layout.content_left_pt + col_idx as f64 * (col_w + gutter_pt)
         } else {
-            self.content_left_pt
+            self.layout.content_left_pt
         };
         Some(min_x - left_bound)
     }

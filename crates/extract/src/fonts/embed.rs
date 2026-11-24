@@ -19,75 +19,6 @@ struct CollectedFace {
     used_glyph_ids: BTreeSet<u16>,
 }
 
-/// Word-facing font family and bold-flag specification derived from a realized OpenType `Font`.
-///
-/// Word's boolean `<w:b/>` can only address standard `400` (`Regular`) and `700` (`Bold`) faces.
-/// Non-standard weights (`Light 300`, `Medium 500`, `Semibold 600`, `Black 900`) and faces with
-/// mismatched `OS/2` weight vs `fsSelection` flags (notably Apple's `STHeitiSC-Medium`, which sets
-/// `usWeightClass = 400` with `fsSelection.BOLD = 1` while `STHeitiSC-Light` claims `REGULAR`)
-/// must be referenced by their OpenType Full Name (`nameID 4`, e.g. `"Heiti SC Medium"`,
-/// `"PingFang SC Semibold"`) with `bold = false` so Word selects the exact face without falling
-/// back to Light or applying synthetic faux bold (`2 Tr`).
-#[derive(Debug, Clone)]
-pub(crate) struct WordFontFaceSpec {
-    pub(crate) family_name: String,
-    pub(crate) use_bold_flag: bool,
-    pub(crate) explicit_weight_face: bool,
-}
-
-/// Resolve the exact Word font family name and bold flag for a realized Typst `Font`.
-pub(crate) fn resolve_word_font_face(font: &typst::text::Font) -> WordFontFaceSpec {
-    let info = font.info();
-    let base_family = info.family.to_string();
-    let weight = info.variant.weight.to_number();
-    let Ok(ttf) = ttf_parser::Face::parse(font.data().as_slice(), font.index()) else {
-        return WordFontFaceSpec {
-            family_name: base_family,
-            use_bold_flag: weight >= 600,
-            explicit_weight_face: false,
-        };
-    };
-    let is_math = ttf
-        .raw_face()
-        .table(ttf_parser::Tag::from_bytes(b"MATH"))
-        .is_some();
-    if is_math {
-        return WordFontFaceSpec {
-            family_name: base_family,
-            use_bold_flag: weight >= 600,
-            explicit_weight_face: false,
-        };
-    }
-
-    let is_upright = info.variant.style == typst::text::FontStyle::Normal;
-    let (os2_weight, os2_bold_bit) = ttf
-        .tables()
-        .os2
-        .map(|os2| (os2.weight().to_number(), os2.is_bold()))
-        .unwrap_or((weight, weight >= 600));
-
-    let is_non_standard_weight = os2_weight != 400 && os2_weight != 700;
-    let is_mismatched_regular_bold = os2_weight == 400 && os2_bold_bit;
-
-    if is_upright
-        && (is_non_standard_weight || is_mismatched_regular_bold)
-        && let Some(full_name) = extract_name_id(&ttf, ttf_parser::name_id::FULL_NAME)
-        && !full_name.eq_ignore_ascii_case(&base_family)
-    {
-        return WordFontFaceSpec {
-            family_name: full_name,
-            use_bold_flag: false,
-            explicit_weight_face: true,
-        };
-    }
-
-    WordFontFaceSpec {
-        family_name: base_family,
-        use_bold_flag: weight >= 600,
-        explicit_weight_face: false,
-    }
-}
-
 pub(crate) struct ExtractedEmbeddedFonts {
     pub(crate) faces: Vec<EmbeddedFontFaceIr>,
     pub(crate) embedded_typst_families: BTreeSet<String>,
@@ -134,7 +65,8 @@ impl<'a> ExtractorContext<'a> {
             let word_family = if item.explicit_weight_face {
                 item.typst_family.clone()
             } else {
-                extract_windows_family_name(&ttf_face).unwrap_or_else(|| item.typst_family.clone())
+                super::extract_windows_family_name(&ttf_face)
+                    .unwrap_or_else(|| item.typst_family.clone())
             };
 
             // Minimal text subsets lose MATH constants and stretchable glyph assemblies.
@@ -222,7 +154,8 @@ fn scan_frame_font_usage(
         match item {
             typst::layout::FrameItem::Text(text) => {
                 let info = text.font.info();
-                let face_spec = resolve_word_font_face(text.font.font());
+                let face_spec: super::WordFontFaceSpec =
+                    super::resolve_word_font_face(text.font.font());
                 let family = face_spec.family_name;
                 let is_bold = face_spec.use_bold_flag;
                 let is_italic = info.variant.style != typst::text::FontStyle::Normal;
@@ -255,46 +188,6 @@ fn scan_frame_font_usage(
             _ => {}
         }
     }
-}
-
-/// Family name used for the same OpenType math face in Word's font table.
-pub(crate) fn math_family(font: &typst::text::FontInstance) -> Option<String> {
-    font.ttf().tables().math?;
-    Some(extract_windows_family_name(font.ttf()).unwrap_or_else(|| font.info().family.clone()))
-}
-
-/// Extract OpenType `nameID 1` (Windows Font Family Name), preferring Platform 3 (Windows)
-/// English US (`0x0409`), which Microsoft Word uses to match `<w:font w:name="...">` and `<m:mathFont>`.
-pub(crate) fn extract_windows_family_name(face: &ttf_parser::Face<'_>) -> Option<String> {
-    extract_name_id(face, ttf_parser::name_id::FAMILY)
-}
-
-fn extract_name_id(face: &ttf_parser::Face<'_>, target_name_id: u16) -> Option<String> {
-    let mut fallback_win: Option<String> = None;
-    let mut fallback_any: Option<String> = None;
-    for name in face.names() {
-        if name.name_id != target_name_id {
-            continue;
-        }
-        let Some(s) = name.to_string() else {
-            continue;
-        };
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if name.platform_id == ttf_parser::PlatformId::Windows {
-            if name.language_id == 0x0409 {
-                return Some(trimmed.to_string());
-            }
-            if fallback_win.is_none() {
-                fallback_win = Some(trimmed.to_string());
-            }
-        } else if fallback_any.is_none() {
-            fallback_any = Some(trimmed.to_string());
-        }
-    }
-    fallback_win.or(fallback_any)
 }
 
 /// Subset a TrueType (`.ttf`), OpenType CFF (`.otf`), or `.ttc` face using `allsorts`,
@@ -339,9 +232,17 @@ fn ensure_windows_cmap_subtable(sfnt: Vec<u8>) -> Vec<u8> {
     for i in 0..num_tables {
         let rec = 12 + i * 16;
         let tag = [sfnt[rec], sfnt[rec + 1], sfnt[rec + 2], sfnt[rec + 3]];
-        let checksum = u32::from_be_bytes([sfnt[rec + 4], sfnt[rec + 5], sfnt[rec + 6], sfnt[rec + 7]]);
-        let offset = u32::from_be_bytes([sfnt[rec + 8], sfnt[rec + 9], sfnt[rec + 10], sfnt[rec + 11]]) as usize;
-        let length = u32::from_be_bytes([sfnt[rec + 12], sfnt[rec + 13], sfnt[rec + 14], sfnt[rec + 15]]) as usize;
+        let checksum =
+            u32::from_be_bytes([sfnt[rec + 4], sfnt[rec + 5], sfnt[rec + 6], sfnt[rec + 7]]);
+        let offset =
+            u32::from_be_bytes([sfnt[rec + 8], sfnt[rec + 9], sfnt[rec + 10], sfnt[rec + 11]])
+                as usize;
+        let length = u32::from_be_bytes([
+            sfnt[rec + 12],
+            sfnt[rec + 13],
+            sfnt[rec + 14],
+            sfnt[rec + 15],
+        ]) as usize;
         if offset.checked_add(length).is_none_or(|end| end > sfnt.len()) {
             return sfnt;
         }
@@ -476,7 +377,7 @@ fn sfnt_table_checksum(data: &[u8]) -> u32 {
 /// - If `raw` is already a standalone SFNT (`0x00010000`, `OTTO`, `true`), returns it directly.
 /// - If `raw` is a TrueType Collection (`ttcf`), extracts the face at `face_index` into a valid
 ///   standalone SFNT with recalculated table offsets and `head.checkSumAdjustment`.
-pub(crate) fn extract_standalone_sfnt(raw: &[u8], face_index: u32) -> Option<Vec<u8>> {
+fn extract_standalone_sfnt(raw: &[u8], face_index: u32) -> Option<Vec<u8>> {
     if raw.len() < 12 {
         return None;
     }
@@ -523,12 +424,17 @@ pub(crate) fn extract_standalone_sfnt(raw: &[u8], face_index: u32) -> Option<Vec
     for i in 0..num_tables {
         let rec = face_off + 12 + i * 16;
         let tag = [raw[rec], raw[rec + 1], raw[rec + 2], raw[rec + 3]];
-        let checksum = u32::from_be_bytes([raw[rec + 4], raw[rec + 5], raw[rec + 6], raw[rec + 7]]);
-        let offset = u32::from_be_bytes([raw[rec + 8], raw[rec + 9], raw[rec + 10], raw[rec + 11]])
-            as usize;
-        let length =
-            u32::from_be_bytes([raw[rec + 12], raw[rec + 13], raw[rec + 14], raw[rec + 15]])
+        let checksum =
+            u32::from_be_bytes([raw[rec + 4], raw[rec + 5], raw[rec + 6], raw[rec + 7]]);
+        let offset =
+            u32::from_be_bytes([raw[rec + 8], raw[rec + 9], raw[rec + 10], raw[rec + 11]])
                 as usize;
+        let length = u32::from_be_bytes([
+            raw[rec + 12],
+            raw[rec + 13],
+            raw[rec + 14],
+            raw[rec + 15],
+        ]) as usize;
         if offset.checked_add(length).is_none_or(|end| end > raw.len()) {
             return None;
         }

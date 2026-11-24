@@ -8,12 +8,11 @@ use std::collections::HashSet;
 use typst::foundations::{Content, StyleChain, StyledElem};
 use typst::introspection::{Location, Tag};
 use typst::layout::{Frame, FrameItem, GroupItem, Inherit, Point, Size};
-use typst::math::EquationElem;
 use typst::model::{Destination, DirectLinkElem, EmphElem, LinkElem, LinkMarker, StrongElem};
 use typst::syntax::Span;
 use typst::text::{
-    HighlightElem, OverlineElem, RawElem, SmallcapsElem, StrikeElem, SubElem, SuperElem, TextElem,
-    TextItem, UnderlineElem,
+    HighlightElem, OverlineElem, SmallcapsElem, StrikeElem, SubElem, SuperElem, TextElem, TextItem,
+    UnderlineElem,
 };
 use typst::visualize::{Image, Shape};
 
@@ -127,17 +126,20 @@ impl<'a> ExtractorContext<'a> {
                     match parent.inherit {
                         Inherit::No => {
                             let top_y = self
+                                .anchors
                                 .footnote_top_y_by_page
                                 .entry(page_idx)
                                 .or_insert(f64::INFINITY);
                             *top_y = top_y.min(abs_pos.y.to_pt());
-                            self.footnote_raw_groups
+                            self.anchors
+                                .footnote_raw_groups
                                 .entry(parent.location)
                                 .or_default()
                                 .push((abs_pos, group.clone()));
                         }
                         Inherit::Yes => {
-                            self.logical_child_groups
+                            self.anchors
+                                .logical_child_groups
                                 .entry(parent.location)
                                 .or_default()
                                 .push((abs_pos, group.clone()));
@@ -152,14 +154,14 @@ impl<'a> ExtractorContext<'a> {
     /// Build a hierarchical `Vec<TreeNode>` from `frame`, flattening soft untransformed
     /// line frames while keeping hard/transformed groups and pairing `Tag::Start` / `Tag::End`.
     pub(crate) fn build_frame_tree(&mut self, frame: &Frame, base_offset: Point) -> Vec<TreeNode> {
-        let saved_style = self.active_text_style;
-        let saved_fonts = self.active_configured_fonts.clone();
+        let saved_style = self.anchors.active_text_style;
+        let saved_fonts = self.fonts.active_configured_fonts.clone();
         let mut root_nodes: Vec<TreeNode> = Vec::new();
         let mut stack: Vec<OpenElement> = Vec::new();
         self.append_frame_items_to_tree(frame, base_offset, &mut root_nodes, &mut stack);
         self.flush_open_stack(&mut root_nodes, &mut stack);
-        self.active_text_style = saved_style;
-        self.active_configured_fonts = saved_fonts;
+        self.anchors.active_text_style = saved_style;
+        self.fonts.active_configured_fonts = saved_fonts;
         root_nodes
     }
 
@@ -171,9 +173,9 @@ impl<'a> ExtractorContext<'a> {
         &mut self,
         page_range: std::ops::Range<usize>,
     ) -> Vec<TreeNode> {
-        let saved_style = self.active_text_style;
-        let saved_fonts = self.active_configured_fonts.clone();
-        self.active_text_style = (None, None);
+        let saved_style = self.anchors.active_text_style;
+        let saved_fonts = self.fonts.active_configured_fonts.clone();
+        self.anchors.active_text_style = (None, None);
         let mut root_nodes: Vec<TreeNode> = Vec::new();
         let mut stack: Vec<OpenElement> = Vec::new();
         let pages = self.compiled.document.pages();
@@ -184,9 +186,10 @@ impl<'a> ExtractorContext<'a> {
             .take(page_range.end)
             .skip(page_range.start)
         {
-            let x_shift_pt = if self.mirror_margins && page_idx % 2 == 1 {
-                let right_margin_pt = (self.page_width_pt - self.content_right_pt).max(0.0);
-                self.content_left_pt - right_margin_pt
+            let x_shift_pt = if self.layout.mirror_margins && page_idx % 2 == 1 {
+                let right_margin_pt =
+                    (self.layout.page_width_pt - self.layout.content_right_pt).max(0.0);
+                self.layout.content_left_pt - right_margin_pt
             } else {
                 0.0
             };
@@ -198,8 +201,8 @@ impl<'a> ExtractorContext<'a> {
         }
 
         self.flush_open_stack(&mut root_nodes, &mut stack);
-        self.active_text_style = saved_style;
-        self.active_configured_fonts = saved_fonts;
+        self.anchors.active_text_style = saved_style;
+        self.fonts.active_configured_fonts = saved_fonts;
         root_nodes
     }
 
@@ -230,11 +233,11 @@ impl<'a> ExtractorContext<'a> {
                             let chain = StyleChain::new(&styled.styles);
                             let raw_tr = chain.resolve(TextElem::tracking).to_pt();
                             let raw_bl = -chain.resolve(TextElem::baseline).to_pt();
-                            self.active_text_style = (
+                            self.anchors.active_text_style = (
                                 (raw_tr.abs() > 1e-4).then_some(raw_tr),
                                 (raw_bl.abs() > 1e-4).then_some(raw_bl),
                             );
-                            self.active_configured_fonts = chain
+                            self.fonts.active_configured_fonts = chain
                                 .get_ref(TextElem::font)
                                 .into_iter()
                                 .map(|f| f.as_str().to_string())
@@ -258,7 +261,7 @@ impl<'a> ExtractorContext<'a> {
                         continue;
                     }
                     if let Some(match_idx) = stack.iter().rposition(|open| open.loc == loc) {
-                        if self.group_tree_depth == 0
+                        if self.anchors.group_tree_depth == 0
                             && !stack
                                 .iter()
                                 .any(|open| Self::is_page_furniture_elem(&open.elem))
@@ -317,25 +320,25 @@ impl<'a> ExtractorContext<'a> {
                         .frame
                         .items()
                         .any(|(_, it)| matches!(it, FrameItem::Shape(..)));
-                    let can_split_merge = self.group_tree_depth == 0
+                    let can_split_merge = self.anchors.group_tree_depth == 0
                         && !in_furniture
                         && stack.is_empty()
-                        && ((self.pending_split_group.is_some()
+                        && ((self.anchors.pending_split_group.is_some()
                             && group.frame.size().x.to_pt() > 100.0)
                             || (!has_root_shape && group.frame.size().x.to_pt() > 350.0));
-                    let saved_text_style = self.active_text_style;
-                    let saved_fonts = self.active_configured_fonts.clone();
+                    let saved_text_style = self.anchors.active_text_style;
+                    let saved_fonts = self.fonts.active_configured_fonts.clone();
                     if can_split_merge {
-                        if let Some(mut pending) = self.pending_split_group.take() {
+                        if let Some(mut pending) = self.anchors.pending_split_group.take() {
                             let offset = Point::new(typst::layout::Abs::zero(), pending.cum_y);
-                            self.group_tree_depth += 1;
+                            self.anchors.group_tree_depth += 1;
                             self.append_frame_items_to_tree(
                                 &group.frame,
                                 offset,
                                 &mut pending.children,
                                 &mut pending.stack,
                             );
-                            self.group_tree_depth -= 1;
+                            self.anchors.group_tree_depth -= 1;
                             pending.cum_y += group.frame.size().y;
                             if pending.stack.is_empty() {
                                 let node = TreeNode::Group {
@@ -345,19 +348,19 @@ impl<'a> ExtractorContext<'a> {
                                 };
                                 Self::push_node(root_nodes, stack, node);
                             } else {
-                                self.pending_split_group = Some(pending);
+                                self.anchors.pending_split_group = Some(pending);
                             }
                         } else {
                             let mut g_children: Vec<TreeNode> = Vec::new();
                             let mut g_stack: Vec<OpenElement> = Vec::new();
-                            self.group_tree_depth += 1;
+                            self.anchors.group_tree_depth += 1;
                             self.append_frame_items_to_tree(
                                 &group.frame,
                                 Point::zero(),
                                 &mut g_children,
                                 &mut g_stack,
                             );
-                            self.group_tree_depth -= 1;
+                            self.anchors.group_tree_depth -= 1;
                             if g_stack.is_empty() {
                                 let node = TreeNode::Group {
                                     group,
@@ -367,7 +370,7 @@ impl<'a> ExtractorContext<'a> {
                                 Self::push_node(root_nodes, stack, node);
                             } else {
                                 let cum_y = group.frame.size().y;
-                                self.pending_split_group = Some(PendingSplitGroup {
+                                self.anchors.pending_split_group = Some(PendingSplitGroup {
                                     group,
                                     pos,
                                     children: g_children,
@@ -377,12 +380,12 @@ impl<'a> ExtractorContext<'a> {
                             }
                         }
                     } else {
-                        if self.group_tree_depth == 0 && !in_furniture {
+                        if self.anchors.group_tree_depth == 0 && !in_furniture {
                             self.flush_pending_split_group(root_nodes, stack);
                         }
-                        self.group_tree_depth += 1;
+                        self.anchors.group_tree_depth += 1;
                         let children = self.build_frame_tree(&group.frame, Point::zero());
-                        self.group_tree_depth -= 1;
+                        self.anchors.group_tree_depth -= 1;
                         let node = TreeNode::Group {
                             group,
                             pos,
@@ -390,12 +393,12 @@ impl<'a> ExtractorContext<'a> {
                         };
                         Self::push_node(root_nodes, stack, node);
                     }
-                    self.active_text_style = saved_text_style;
-                    self.active_configured_fonts = saved_fonts;
+                    self.anchors.active_text_style = saved_text_style;
+                    self.fonts.active_configured_fonts = saved_fonts;
                 }
                 FrameItem::Text(text) => {
                     self.record_text_font_fallback(&text, stack);
-                    let (tracking_pt, baseline_shift_pt) = self.active_text_style;
+                    let (tracking_pt, baseline_shift_pt) = self.anchors.active_text_style;
                     Self::push_node(
                         root_nodes,
                         stack,
@@ -430,11 +433,11 @@ impl<'a> ExtractorContext<'a> {
     }
 
     fn attach_detached_child_groups(&mut self, closed: &mut OpenElement) {
-        if let Some(detached) = self.logical_child_groups.remove(&closed.loc) {
-            let saved_style = self.active_text_style;
-            let saved_fonts = self.active_configured_fonts.clone();
+        if let Some(detached) = self.anchors.logical_child_groups.remove(&closed.loc) {
+            let saved_style = self.anchors.active_text_style;
+            let saved_fonts = self.fonts.active_configured_fonts.clone();
             let mut det_stack: Vec<OpenElement> = Vec::new();
-            self.group_tree_depth += 1;
+            self.anchors.group_tree_depth += 1;
             for (gpos, grp) in detached {
                 self.append_frame_items_to_tree(
                     &grp.frame,
@@ -444,52 +447,9 @@ impl<'a> ExtractorContext<'a> {
                 );
             }
             self.flush_open_stack(&mut closed.children, &mut det_stack);
-            self.group_tree_depth -= 1;
-            self.active_text_style = saved_style;
-            self.active_configured_fonts = saved_fonts;
-        }
-    }
-
-    /// Detect when Typst shaped a `TextItem` using a fallback font outside the active
-    /// `TextElem::font` list, recording a warning without altering the realized font name.
-    fn record_text_font_fallback(&mut self, text: &TextItem, stack: &[OpenElement]) {
-        if text.text.chars().all(|c| {
-            c.is_whitespace() || matches!(c, '\u{2060}' | '\u{200b}' | '\u{feff}' | '\u{ad}')
-        }) {
-            return;
-        }
-        let in_equation = stack.iter().any(|o| o.elem.is::<EquationElem>());
-        if in_equation && !text.text.chars().any(ir::is_cjk_char) {
-            return;
-        }
-        let realized = text.font.info().family.as_str();
-        let in_raw = stack.iter().any(|o| o.elem.is::<RawElem>());
-        if in_raw
-            && !text.text.chars().any(ir::is_cjk_char)
-            && text
-                .font
-                .info()
-                .flags
-                .contains(typst::text::FontFlags::MONOSPACE)
-        {
-            return;
-        }
-        if self.active_configured_fonts.is_empty()
-            || self
-                .active_configured_fonts
-                .iter()
-                .any(|cfg| font_family_matches_configured(realized, cfg))
-        {
-            return;
-        }
-        let cfg_display = self.active_configured_fonts.join(", ");
-        if self
-            .seen_font_fallbacks
-            .insert((cfg_display.clone(), realized.to_string()))
-        {
-            self.report.font_fallback_warnings.push(format!(
-                "字体回退：当前字体 [{cfg_display}] 未覆盖部分字符，已回退为 \"{realized}\"（未更改原字体名称）"
-            ));
+            self.anchors.group_tree_depth -= 1;
+            self.anchors.active_text_style = saved_style;
+            self.fonts.active_configured_fonts = saved_fonts;
         }
     }
 
@@ -498,10 +458,10 @@ impl<'a> ExtractorContext<'a> {
         root_nodes: &mut Vec<TreeNode>,
         stack: &mut Vec<OpenElement>,
     ) {
-        if let Some(mut pending) = self.pending_split_group.take() {
-            self.group_tree_depth += 1;
+        if let Some(mut pending) = self.anchors.pending_split_group.take() {
+            self.anchors.group_tree_depth += 1;
             self.flush_open_stack(&mut pending.children, &mut pending.stack);
-            self.group_tree_depth -= 1;
+            self.anchors.group_tree_depth -= 1;
             let node = TreeNode::Group {
                 group: pending.group,
                 pos: pending.pos,
@@ -516,7 +476,7 @@ impl<'a> ExtractorContext<'a> {
         root_nodes: &mut Vec<TreeNode>,
         stack: &mut Vec<OpenElement>,
     ) {
-        if self.group_tree_depth == 0 {
+        if self.anchors.group_tree_depth == 0 {
             self.flush_pending_split_group(root_nodes, stack);
         }
         while let Some(mut closed) = stack.pop() {
@@ -530,43 +490,4 @@ impl<'a> ExtractorContext<'a> {
             Self::push_node(root_nodes, stack, node);
         }
     }
-}
-
-/// Check whether a realized OpenType family name matches a configured `TextElem::font` entry,
-/// accounting for case-insensitive matching and standard bilingual CJK family name aliases
-/// in OpenType `name` tables without conflating distinct fallback fonts (such as `"Hei"`).
-fn font_family_matches_configured(realized: &str, configured: &str) -> bool {
-    let r = realized.trim();
-    let c = configured.trim();
-    if r.eq_ignore_ascii_case(c) {
-        return true;
-    }
-    const LOCALIZED_ALIASES: &[(&str, &str)] = &[
-        ("pingfang sc", "苹方-简"),
-        ("pingfang tc", "苹方-繁"),
-        ("pingfang hk", "苹方-港"),
-        ("heiti sc", "黑体-简"),
-        ("heiti tc", "黑体-繁"),
-        ("songti sc", "宋体-简"),
-        ("songti tc", "宋体-繁"),
-        ("kaiti sc", "楷体-简"),
-        ("kaiti tc", "楷体-繁"),
-        ("fangsong sc", "仿宋-简"),
-        ("stsong", "华文宋体"),
-        ("stheiti", "华文黑体"),
-        ("stkaiti", "华文楷体"),
-        ("stfangsong", "华文仿宋"),
-        ("simsun", "宋体"),
-        ("nsimsun", "新宋体"),
-        ("simhei", "黑体"),
-        ("kaiti", "楷体"),
-        ("fangsong", "仿宋"),
-        ("microsoft yahei", "微软雅黑"),
-        ("dengxian", "等线"),
-        ("source han serif sc", "思源宋体"),
-        ("source han sans sc", "思源黑体"),
-    ];
-    LOCALIZED_ALIASES.iter().any(|&(en, zh)| {
-        (r.eq_ignore_ascii_case(en) && c == zh) || (c.eq_ignore_ascii_case(en) && r == zh)
-    })
 }

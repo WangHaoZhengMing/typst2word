@@ -13,10 +13,10 @@ impl<'a> ExtractorContext<'a> {
         children: &[TreeNode],
         out: &mut Vec<InlineNode>,
     ) {
-        let id = self.next_footnote_id;
-        self.next_footnote_id += 1;
+        let id = self.anchors.next_footnote_id;
+        self.anchors.next_footnote_id += 1;
         let number_text = Self::nodes_to_plain_text(children).trim().to_string();
-        let content = self.footnotes.get(&loc).cloned().unwrap_or_default();
+        let content = self.anchors.footnotes.get(&loc).cloned().unwrap_or_default();
         self.report.footnotes_count += 1;
         out.push(InlineNode::Footnote {
             id,

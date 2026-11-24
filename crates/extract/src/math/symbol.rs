@@ -240,7 +240,7 @@ pub(crate) fn build_math_run(
             styles
                 .get_ref(TextElem::font)
                 .into_iter()
-                .find(|f| crate::ExtractorContext::is_cjk_font_family(f.as_str()))
+                .find(|f| crate::fonts::is_cjk_font_family(f.as_str()))
                 .map(|f| f.as_str().to_string())
         })
     } else {

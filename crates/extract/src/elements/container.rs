@@ -1,20 +1,22 @@
 //! Styled container groups (`#block(fill: ..., stroke: ...)[...]`) ->
 //! semantic `BlockNode::Container`, 2-row `TableKindIr::StyledContainer`, or `BlockNode::ShapeBlock`.
 
+use typst::foundations::{Content, Smart};
 use typst::introspection::Location;
-use typst::layout::{GridCell, GroupItem, Point, Size};
-use typst::model::TableCell;
+use typst::layout::{BlockElem, GridCell, GroupItem, Point, Size};
+use typst::model::{ParElem, TableCell};
 use typst::pdf::ArtifactElem;
 use typst::syntax::Span;
+use typst::text::TextElem;
 use typst::visualize::{CurveItem, Geometry};
 
 use crate::color::paint_to_hex;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
-    BlockNode, BordersIr, ContainerIr, ContainerStyleIr, DashPatternIr, HAlignIr, SemanticRoleIr,
-    ShapeIr, ShapeKindIr, SidesPtIr, StrokeIr, TableCellIr, TableIr, TableKindIr, TableRowIr,
-    VAlignIr,
+    BlockNode, BordersIr, ContainerIr, ContainerStyleIr, DashPatternIr, HAlignIr,
+    ParagraphStyleIr, SemanticRoleIr, ShapeIr, ShapeKindIr, SidesPtIr, StrokeIr, TableCellIr,
+    TableIr, TableKindIr, TableRowIr, VAlignIr,
 };
 
 impl<'a> ExtractorContext<'a> {
@@ -259,10 +261,10 @@ impl<'a> ExtractorContext<'a> {
                 ctx.scope.container_inset_pt += 2.0 * inferred_pad + 3.0;
             }
             ctx.scope.active_group_bounds_pt = Some((0.0, width_pt));
-            ctx.parent_node_stack.push(id);
+            ctx.layout.parent_node_stack.push(id);
             let blocks =
                 ctx.extract_blocks_from_nodes(&content_nodes, list_level, inherited_align);
-            ctx.parent_node_stack.pop();
+            ctx.layout.parent_node_stack.pop();
             blocks
         });
 
@@ -637,5 +639,162 @@ impl<'a> ExtractorContext<'a> {
                 _ => {}
             }
         }
+    }
+
+    pub(crate) fn extract_generic_container_block(
+        &mut self,
+        elem: &Content,
+        loc: Location,
+        pos: Point,
+        children: &[TreeNode],
+        list_level: usize,
+        inherited_align: HAlignIr,
+    ) -> Vec<BlockNode> {
+        let blk_props = elem.to_packed::<BlockElem>().map(|blk| {
+            let ch = self.scoped_style_chain(Some(loc));
+            let base_font_pt = Self::resolve_length_pt(ch.get(TextElem::size).0, 11.0);
+            let avail_h = self.current_page_content_height_pt();
+            let (cur_l, cur_r) = self
+                .scope
+                .active_group_bounds_pt
+                .unwrap_or((self.layout.content_left_pt, self.layout.content_right_pt));
+            let avail_w = (cur_r - cur_l).max(20.0);
+            let explicit_h_pt = match blk.height.get(ch) {
+                typst::layout::Sizing::Rel(rel) => {
+                    let h = Self::resolve_length_pt(rel.abs, base_font_pt)
+                        + rel.rel.get() * avail_h;
+                    (h > 0.5).then_some(h)
+                }
+                _ => None,
+            };
+            let below_pt = match blk.below.get(ch) {
+                Smart::Custom(typst::layout::Spacing::Rel(rel)) => {
+                    Self::resolve_length_pt(rel.abs, base_font_pt) + rel.rel.get() * avail_h
+                }
+                _ => Self::resolve_length_pt(ch.get(ParElem::spacing), base_font_pt),
+            };
+            let has_fill_or_stroke = blk.fill.get_ref(ch).is_some()
+                || blk
+                    .stroke
+                    .resolve(ch)
+                    .iter()
+                    .any(|s| s.as_ref().is_some_and(|o| o.is_some()));
+            // Only unstyled `#block(inset: ...)` wrappers need `#pad`-equivalent child padding;
+            // styled blocks (`fill` / `stroke`) bake their `inset` into per-page `ShapeBlock` /
+            // `Container` fragments, so re-applying `inset` would double-offset multi-page boxes.
+            let inset_pt = if has_fill_or_stroke {
+                (0.0, 0.0, 0.0, 0.0)
+            } else {
+                let resolved_inset = blk.inset.resolve(ch);
+                let resolve_side =
+                    |rel_opt: Option<typst::layout::Rel<typst::layout::Abs>>, ref_len: f64| {
+                        rel_opt.map_or(0.0, |rel| rel.abs.to_pt() + rel.rel.get() * ref_len)
+                    };
+                (
+                    resolve_side(resolved_inset.left, avail_w),
+                    resolve_side(resolved_inset.right, avail_w),
+                    resolve_side(resolved_inset.top, avail_h),
+                    resolve_side(resolved_inset.bottom, avail_h),
+                )
+            };
+            (
+                blk.breakable.get(ch),
+                blk.sticky.get(ch),
+                explicit_h_pt,
+                below_pt,
+                inset_pt,
+            )
+        });
+        if blk_props.is_some()
+            && Self::is_vector_canvas_nodes(children)
+            && let Some(canvas) = self.extract_cetz_canvas(children, None, inherited_align)
+        {
+            self.report.cetz_canvases_count += 1;
+            return vec![BlockNode::CetzCanvas(canvas)];
+        }
+        if let Some((breakable, sticky, _, _, _)) = blk_props
+            && let Some(styled_box) = self.try_extract_styled_container_nodes(
+                None,
+                elem.span(),
+                Some(loc),
+                breakable,
+                sticky,
+                pos,
+                children,
+                list_level,
+                inherited_align,
+            )
+        {
+            return vec![styled_box];
+        }
+        let mut child_blocks = self.with_scope(|ctx| {
+            if let Some((_, _, _, _, (in_l, in_r, _, _))) = blk_props
+                && (in_l.abs() > 0.1 || in_r.abs() > 0.1)
+            {
+                let (cur_l, cur_r) = ctx
+                    .scope
+                    .active_group_bounds_pt
+                    .unwrap_or((ctx.layout.content_left_pt, ctx.layout.content_right_pt));
+                let nl = cur_l + in_l;
+                let nr = (cur_r - in_r).max(nl + 20.0);
+                ctx.scope.active_group_bounds_pt = Some((nl, nr));
+            }
+            ctx.extract_blocks_from_nodes(children, list_level, inherited_align)
+        });
+        // Preserve unstyled empty spacer blocks with explicit height (`#block(height: H)[ ]`)
+        // as exact-height empty paragraphs. Moderate or unbreakable spacers store `H` directly
+        // in `line_spacing_pt` (`w:lineRule="exact"`) so Word's `compatibilityMode=15` margin
+        // collapsing (`max(prev.w:after, next.w:before)`) cannot swallow the spacer's height;
+        // tall breakable spacers (`> 48pt`) keep `1pt` line + `H - 1pt` `space_after` so Word
+        // does not treat multi-line answer regions as unbreakable giant line boxes.
+        if child_blocks.is_empty()
+            && let Some((breakable, sticky, Some(h_pt), below_pt, _)) = blk_props
+        {
+            let id = self.alloc_node_with_fragments(
+                elem.span(),
+                Some(loc),
+                Some(SemanticRoleIr::Paragraph),
+                children,
+            );
+            let mut style = ParagraphStyleIr::default();
+            style.align = inherited_align;
+            style.breakable = breakable;
+            style.sticky = sticky;
+            if !breakable || h_pt <= 48.0 {
+                style.line_spacing_pt = Some(h_pt.max(1.0));
+                style.space_after_pt = 0.0;
+            } else {
+                style.line_spacing_pt = Some(1.0);
+                style.space_after_pt = (h_pt - 1.0).max(0.0);
+            }
+            style.resolved_par_spacing_pt = Some(below_pt.max(0.0));
+            return vec![BlockNode::Paragraph {
+                id,
+                content: Vec::new(),
+                style,
+                bookmark: None,
+            }];
+        }
+        if let Some((breakable, sticky, _, _, (in_l, in_r, in_t, in_b))) = blk_props {
+            Self::apply_padding_to_child_blocks(&mut child_blocks, in_l, in_r, in_t, in_b);
+            let unbreakable = !breakable;
+            if sticky || unbreakable {
+                let last_idx = child_blocks.len().saturating_sub(1);
+                for (idx, b) in child_blocks.iter_mut().enumerate() {
+                    if let BlockNode::Paragraph { style, .. } = b {
+                        if unbreakable {
+                            style.breakable = false;
+                            if idx < last_idx {
+                                style.sticky = true;
+                            }
+                        }
+                        if sticky && idx == last_idx {
+                            style.sticky = true;
+                        }
+                    }
+                }
+            }
+        }
+        child_blocks
     }
 }

@@ -3,12 +3,12 @@
 //!
 //! Submodules (mirroring `crate::docx::inlines`):
 //! - `style`: inline formatting wrappers (`strong`, `emph`, `underline`, `strike`, `highlight`, ...)
-//! - `box_container`: inline `#box(...)` border, shading, and blank underline strips
+//! - `box_elem`: inline `#box(...)` border, shading, and blank underline strips
 //! - `link`: hyperlinks (`link`), cross-references (`ref`), and citations (`cite`)
 //! - `footnote`: inline footnote references (`footnote`)
 //! - `text`: `TextItem` -> `TextRunIr` conversion and run coalescing
 
-mod box_container;
+mod box_elem;
 mod footnote;
 mod link;
 mod style;

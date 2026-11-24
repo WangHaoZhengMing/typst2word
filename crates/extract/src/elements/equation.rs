@@ -78,22 +78,22 @@ impl<'a> ExtractorContext<'a> {
             .compiled
             .source_snippet(self.world, eq.span())
             .unwrap_or_else(|| eq.body.plain_text().to_string());
-        let bookmark = self.bookmarks.get(&loc).cloned();
+        let bookmark = self.anchors.bookmarks.get(&loc).cloned();
 
         // Extract resolved equation number (e.g. `(1)`, `(2)`, `(3)`) from laid-out `children`
         // or from the active `#set math.equation(numbering: ...)` pattern.
         let mut numbering_runs = typo.number;
         let numbering_text = if is_block {
             if !numbering_runs.is_empty() {
-                self.next_equation_number += 1;
+                self.anchors.next_equation_number += 1;
                 Some(numbering_runs.iter().map(|run| run.text.as_str()).collect())
             } else if let Some((found, runs)) = Self::find_equation_number(children) {
                 numbering_runs = runs;
-                self.next_equation_number += 1;
+                self.anchors.next_equation_number += 1;
                 Some(found)
             } else if let Some(numbering) = cfg_numbering {
-                let n = self.next_equation_number as u64;
-                self.next_equation_number += 1;
+                let n = self.anchors.next_equation_number as u64;
+                self.anchors.next_equation_number += 1;
                 match numbering {
                     Numbering::Pattern(pat) => pat
                         .apply(None, &[n])
@@ -109,8 +109,8 @@ impl<'a> ExtractorContext<'a> {
             None
         };
 
-        if self.math_font_family.is_none() {
-            self.math_font_family.clone_from(&typo.math_font);
+        if self.fonts.math_font_family.is_none() {
+            self.fonts.math_font_family.clone_from(&typo.math_font);
         }
 
         let id = self.alloc_node_with_fragments(
@@ -154,7 +154,7 @@ impl<'a> ExtractorContext<'a> {
             typo.cjk_font = chain
                 .get_ref(typst::text::TextElem::font)
                 .into_iter()
-                .find(|fam| Self::is_cjk_font_family(fam.as_str()))
+                .find(|fam| crate::fonts::is_cjk_font_family(fam.as_str()))
                 .map(|fam| fam.as_str().to_string());
         }
         typo
@@ -189,15 +189,14 @@ impl<'a> ExtractorContext<'a> {
                     let family = text.font.info().family.as_str();
                     if typo.cjk_font.is_none()
                         && (text.text.chars().any(ir::is_cjk_char)
-                            || Self::is_cjk_font_family(family))
+                            || crate::fonts::is_cjk_font_family(family))
                     {
                         typo.cjk_font = Some(family.to_owned());
                     }
-                    let math = crate::font_embed::math_family(&text.font);
+                    let math = typo.fonts.record(text);
                     if typo.math_font.is_none() {
-                        typo.math_font.clone_from(&math);
+                        typo.math_font = math;
                     }
-                    typo.fonts.record(text, math.as_deref());
                 }
                 TreeNode::Group { pos, children, .. } => {
                     if pos.x.to_pt() > 220.0 {
@@ -401,29 +400,10 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
-    pub(crate) fn is_cjk_font_family(fam: &str) -> bool {
-        let low = fam.trim().to_lowercase();
-        low.contains("pingfang")
-            || low.contains("song")
-            || low.contains("simsun")
-            || low.contains("hei")
-            || low.contains("yahei")
-            || low.contains("kai")
-            || low.contains("fangsong")
-            || low.contains("source han")
-            || low.contains("noto serif cjk")
-            || low.contains("noto sans cjk")
-            || low.contains("苹方")
-            || low.contains("宋")
-            || low.contains("黑")
-            || low.contains("楷")
-            || low.contains("仿宋")
-    }
-
     fn equation_number_run(text: &typst::text::TextItem) -> Option<TextRunIr> {
         let mut run = Self::text_item_to_run(text, &ActiveInlineState::default());
         run.text = run.text.replace('\u{2060}', "");
-        if let Some(family) = crate::font_embed::math_family(&text.font) {
+        if let Some(family) = crate::fonts::math_family(&text.font) {
             run.font_family = Some(family);
         }
         (!run.text.is_empty()).then_some(run)

@@ -29,7 +29,7 @@ impl<'a> ExtractorContext<'a> {
                 reason: format!("PDF 附件嵌入 ({}) 在 Word 文档中不受支持", path_str),
                 source_location: source_loc,
             };
-            if self.seen_unsupported_locs.insert(loc) {
+            if self.anchors.seen_unsupported_locs.insert(loc) {
                 self.report.unsupported_elements.push(item.clone());
             }
             return Some(item);
@@ -41,7 +41,7 @@ impl<'a> ExtractorContext<'a> {
                 reason: "HTML 专属标签元素无法直接转换为 Word 原生语义结构".to_string(),
                 source_location: source_loc,
             };
-            if self.seen_unsupported_locs.insert(loc) {
+            if self.anchors.seen_unsupported_locs.insert(loc) {
                 self.report.unsupported_elements.push(item.clone());
             }
             return Some(item);
@@ -53,7 +53,7 @@ impl<'a> ExtractorContext<'a> {
                 reason: "HTML frame 容器为 HTML 导出专属元素".to_string(),
                 source_location: source_loc,
             };
-            if self.seen_unsupported_locs.insert(loc) {
+            if self.anchors.seen_unsupported_locs.insert(loc) {
                 self.report.unsupported_elements.push(item.clone());
             }
             return Some(item);
@@ -68,7 +68,7 @@ impl<'a> ExtractorContext<'a> {
                     reason: "Word 文本与图形对象不支持 2D 错切(skew)仿射变换".to_string(),
                     source_location: source_loc,
                 };
-                if self.seen_unsupported_locs.insert(loc) {
+                if self.anchors.seen_unsupported_locs.insert(loc) {
                     self.report.unsupported_elements.push(item.clone());
                 }
                 return Some(item);
@@ -81,7 +81,7 @@ impl<'a> ExtractorContext<'a> {
                 reason: "动态宽度重复填充元素(repeat)在 Word 流式布局中不支持".to_string(),
                 source_location: source_loc,
             };
-            if self.seen_unsupported_locs.insert(loc) {
+            if self.anchors.seen_unsupported_locs.insert(loc) {
                 self.report.unsupported_elements.push(item.clone());
             }
             return Some(item);

@@ -21,6 +21,89 @@ use ir::{
 };
 
 impl<'a> ExtractorContext<'a> {
+    pub(crate) fn shape_ir_to_block(
+        &mut self,
+        shape_ir: ShapeIr,
+        min_rule_len_pt: f64,
+        inherited_align: HAlignIr,
+    ) -> BlockNode {
+        self.report.shapes_count += 1;
+        if let ShapeKindIr::Line {
+            x1_pt,
+            y1_pt,
+            x2_pt,
+            y2_pt,
+        } = shape_ir.kind
+            && (y2_pt - y1_pt).abs() < 0.5
+            && (x2_pt - x1_pt).abs() > min_rule_len_pt
+        {
+            return BlockNode::HorizontalRule {
+                id: shape_ir.id,
+                length_pt: (x2_pt - x1_pt).abs(),
+                stroke: shape_ir.stroke.unwrap_or_default(),
+                align: inherited_align,
+                left_indent_pt: 0.0,
+            };
+        }
+        BlockNode::ShapeBlock(shape_ir)
+    }
+
+    pub(crate) fn try_extract_shape_block(
+        &mut self,
+        elem: &Content,
+        pos: Point,
+        children: &[TreeNode],
+        blocks: &mut Vec<BlockNode>,
+        list_level: usize,
+        inherited_align: HAlignIr,
+    ) -> bool {
+        if (elem.is::<RotateElem>() || elem.is::<ScaleElem>() || elem.is::<MoveElem>())
+            && let Some(mut shape_ir) =
+                self.try_extract_transformed_shape(elem, pos, children, list_level, inherited_align)
+        {
+            if shape_ir.placed_offset_pt.is_none()
+                && !elem.is::<MoveElem>()
+                && self.scope.container_inset_pt <= 0.1
+                && matches!(inherited_align, HAlignIr::Left | HAlignIr::Justify)
+            {
+                let left_bound = self
+                    .scope
+                    .active_group_bounds_pt
+                    .map(|(l, _)| l)
+                    .unwrap_or(self.layout.content_left_pt);
+                let dx = pos.x.to_pt() - left_bound;
+                let (_, local_y, _) =
+                    crate::frame_tree::decode_page_and_local_y(pos.y.to_pt(), pos.x.to_pt());
+                let dy = if blocks.is_empty() && self.scope.active_group_bounds_pt.is_none() {
+                    (local_y - self.layout.content_top_pt).max(0.0)
+                } else {
+                    0.0
+                };
+                if (1.0..=120.0).contains(&dx) || (1.0..=120.0).contains(&dy) {
+                    shape_ir.placed_offset_pt = Some((dx.max(0.0), dy));
+                }
+            }
+            self.report.shapes_count += 1;
+            blocks.push(BlockNode::ShapeBlock(shape_ir));
+            return true;
+        }
+        if Self::is_native_shape_elem(elem)
+            && let Some(shape_ir) = self.extract_native_shape_elem(
+                elem,
+                pos,
+                children,
+                list_level,
+                inherited_align,
+                0.0,
+                (1.0, 1.0),
+            )
+        {
+            blocks.push(self.shape_ir_to_block(shape_ir, 80.0, inherited_align));
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn is_native_shape_elem(elem: &Content) -> bool {
         elem.is::<RectElem>()
             || elem.is::<SquareElem>()

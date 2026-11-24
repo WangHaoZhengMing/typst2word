@@ -3,7 +3,10 @@
 
 use typst::foundations::{Packed, Smart};
 use typst::introspection::Location;
-use typst::layout::{AlignElem, ColumnsElem, Dir, GroupItem, HElem, HideElem, PadElem, Point, StackElem};
+use typst::layout::{
+    AlignElem, ColumnsElem, Dir, GroupItem, HElem, HideElem, PadElem, Point, Spacing, StackElem,
+    VElem,
+};
 use typst::text::TextElem;
 
 use crate::ExtractorContext;
@@ -30,7 +33,7 @@ impl<'a> ExtractorContext<'a> {
         let gx = pos.x.to_pt();
         let gw = group.frame.size().x.to_pt();
         let col_w = self.current_column_width_pt();
-        let (count, gutter_pt) = self.active_columns;
+        let (count, gutter_pt) = self.layout.active_columns;
         let left_bound = if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
             // When an enclosing `BlockElem(inset: ...)` or `PadElem` already narrowed `(gl, gr)`
             // inside `group`'s own unpadded outer frame `[gx, gx + gw]`, `apply_padding_to_child_blocks`
@@ -39,13 +42,13 @@ impl<'a> ExtractorContext<'a> {
                 return;
             }
             gl
-        } else if count > 1 && gx >= self.content_left_pt - 4.0 && gw <= col_w + 12.0 {
-            let col_idx = (((gx - self.content_left_pt + 4.0).max(0.0))
+        } else if count > 1 && gx >= self.layout.content_left_pt - 4.0 && gw <= col_w + 12.0 {
+            let col_idx = (((gx - self.layout.content_left_pt + 4.0).max(0.0))
                 / (col_w + gutter_pt).max(1.0))
             .floor() as usize;
-            self.content_left_pt + (col_idx.min(count - 1) as f64) * (col_w + gutter_pt)
+            self.layout.content_left_pt + (col_idx.min(count - 1) as f64) * (col_w + gutter_pt)
         } else {
-            self.content_left_pt
+            self.layout.content_left_pt
         };
         let group_left_offset = gx - left_bound;
         if group_left_offset < -1.5 {
@@ -169,7 +172,7 @@ impl<'a> ExtractorContext<'a> {
         let (cur_l, cur_r) = self
             .scope
             .active_group_bounds_pt
-            .unwrap_or((self.content_left_pt, self.content_right_pt));
+            .unwrap_or((self.layout.content_left_pt, self.layout.content_right_pt));
         let avail_w = (cur_r - cur_l).max(20.0);
         let avail_h = self.current_page_content_height_pt();
         let left_rel = pad.left.get(chain);
@@ -296,25 +299,25 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Columns),
             children,
         );
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let chain = self.scoped_style_chain(Some(loc));
         let count = cols_elem.count.get(chain).get();
         let gutter_rel = cols_elem.gutter.get(chain);
         let base_font_pt = Self::resolve_length_pt(chain.get(TextElem::size).0, 11.0);
-        let full_w = (self.content_right_pt - self.content_left_pt).max(100.0);
+        let full_w = (self.layout.content_right_pt - self.layout.content_left_pt).max(100.0);
         let gutter_pt = (Self::resolve_length_pt(gutter_rel.abs, base_font_pt)
             + gutter_rel.rel.get() * full_w)
             .max(6.0);
 
-        let prev_cols = self.active_columns;
+        let prev_cols = self.layout.active_columns;
         if count > 1 {
-            self.active_columns = (count, gutter_pt);
+            self.layout.active_columns = (count, gutter_pt);
         }
         let child_blocks = self.extract_blocks_from_nodes(children, list_level, inherited_align);
-        self.active_columns = prev_cols;
-        self.parent_node_stack.pop();
+        self.layout.active_columns = prev_cols;
+        self.layout.parent_node_stack.pop();
 
-        if count > 1 && self.page_columns <= 1 {
+        if count > 1 && self.layout.page_columns <= 1 {
             blocks.push(BlockNode::Columns {
                 id,
                 count,
@@ -459,7 +462,7 @@ impl<'a> ExtractorContext<'a> {
                     Some(SemanticRoleIr::Grid),
                     children,
                 );
-                self.parent_node_stack.push(stack_id);
+                self.layout.parent_node_stack.push(stack_id);
 
                 let mut extracted_slots: Vec<(f64, f64, f64, Vec<BlockNode>)> =
                     Vec::with_capacity(slots.len());
@@ -488,7 +491,7 @@ impl<'a> ExtractorContext<'a> {
                     extracted_slots.push((*sx, eff_w, stroke_pad_pt, cell_blocks));
                 }
 
-                self.parent_node_stack.pop();
+                self.layout.parent_node_stack.pop();
 
                 if extracted_slots.len() <= 1 {
                     for (_, _, _, mut cb) in extracted_slots {
@@ -541,7 +544,7 @@ impl<'a> ExtractorContext<'a> {
                     .scope
                     .active_group_bounds_pt
                     .map(|(l, _)| l)
-                    .unwrap_or(self.content_left_pt);
+                    .unwrap_or(self.layout.content_left_pt);
                 let raw_left_off = stack_pos.x.to_pt() - left_bound;
                 // Inline DrawingML shapes reserve `<wp:effectExtent l=stroke>` before the shape box,
                 // so pull the table left by the first slot's stroke pad to keep the shape edge at
@@ -586,6 +589,36 @@ impl<'a> ExtractorContext<'a> {
                     left_indent_pt,
                     summary: None,
                 }));
+            }
+        }
+    }
+
+    pub(crate) fn extract_v_elem_pagebreak(
+        &mut self,
+        v: &Packed<VElem>,
+        loc: Location,
+        pos: Point,
+        blocks: &mut Vec<BlockNode>,
+    ) {
+        let chain = self.scoped_style_chain(Some(loc));
+        if !v.weak.get(chain)
+            && let Spacing::Rel(rel) = v.amount
+        {
+            let base_em = Self::resolve_length_pt(chain.get(TextElem::size).0, 11.0);
+            let page_content_h = self.current_page_content_height_pt();
+            let h_pt =
+                Self::resolve_length_pt(rel.abs, base_em) + rel.rel.get() * page_content_h;
+            let (_, local_y, _) =
+                crate::frame_tree::decode_page_and_local_y(pos.y.to_pt(), pos.x.to_pt());
+            let page_bottom_y = self.layout.content_bottom_pt.max(72.0);
+            if self.scope.active_region_height_pt.is_none()
+                && self.scope.active_group_bounds_pt.is_none()
+                && (rel.rel.get() >= 0.95
+                    || (h_pt >= 72.0 && local_y + h_pt >= page_bottom_y - 2.0))
+                && !blocks.is_empty()
+                && !matches!(blocks.last(), Some(BlockNode::PageBreak))
+            {
+                blocks.push(BlockNode::PageBreak);
             }
         }
     }

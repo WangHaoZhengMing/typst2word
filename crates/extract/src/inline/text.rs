@@ -39,7 +39,7 @@ impl<'a> ExtractorContext<'a> {
         } else {
             (false, None)
         };
-        let face_spec = crate::font_embed::resolve_word_font_face(item.font.font());
+        let face_spec = crate::fonts::resolve_word_font_face(item.font.font());
         let bold = if face_spec.explicit_weight_face {
             pseudo_bold_stroke
         } else {

@@ -25,11 +25,11 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Quote),
             children,
         );
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let chain = self.scoped_style_chain(Some(loc));
         let has_attr = quote.attribution.get_ref(chain).is_some();
         let mut body = self.extract_blocks_from_nodes(children, list_level, inherited_align);
-        self.parent_node_stack.pop();
+        self.layout.parent_node_stack.pop();
         let attribution = if has_attr && body.len() >= 2 {
             match body.pop() {
                 Some(BlockNode::Paragraph { content, .. }) => Some(content),

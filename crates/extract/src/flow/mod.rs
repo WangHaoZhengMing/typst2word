@@ -180,7 +180,7 @@ impl<'a> ExtractorContext<'a> {
         {
             return true;
         }
-        if self.footnote_top_y_by_page.is_empty() || Self::node_has_text_or_image(node) {
+        if self.anchors.footnote_top_y_by_page.is_empty() || Self::node_has_text_or_image(node) {
             return false;
         }
         let (has_horiz_rule, is_artifact_or_detached) = Self::node_horizontal_rule_info(node);
@@ -193,7 +193,7 @@ impl<'a> ExtractorContext<'a> {
             self.nodes_last_page_bottom_y(slice),
         ) && p1 == p2
             && (bot_y - top_y).abs() <= 2.5
-            && let Some(&fn_top_y) = self.footnote_top_y_by_page.get(&p1)
+            && let Some(&fn_top_y) = self.anchors.footnote_top_y_by_page.get(&p1)
         {
             let gap_to_fn = fn_top_y - bot_y;
             if (-2.0..=28.0).contains(&gap_to_fn) {
@@ -447,7 +447,7 @@ impl<'a> ExtractorContext<'a> {
                 .scope
                 .active_group_bounds_pt
                 .map(|(_, gr)| gr)
-                .unwrap_or(self.content_right_pt);
+                .unwrap_or(self.layout.content_right_pt);
             let right_margin_flush = (expected_right - r0).abs() <= 1.5
                 && (r0 - non_final[0].1) >= min_flush_span;
             if multi_flush || right_margin_flush {
@@ -509,7 +509,11 @@ impl<'a> ExtractorContext<'a> {
         stray.clear();
         if !inlines.is_empty() {
             if let Some(pl) = para_lines {
-                self.reference_layout.entry(id).or_default().paragraph_lines = Some(pl);
+                self.layout
+                    .reference_layout
+                    .entry(id)
+                    .or_default()
+                    .paragraph_lines = Some(pl);
             }
             self.report.paragraphs_count += 1;
             let mut style = ParagraphStyleIr::default()

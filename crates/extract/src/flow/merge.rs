@@ -24,12 +24,13 @@ impl<'a> ExtractorContext<'a> {
             PdfMarkerTagKind::ListItemLabel => {
                 let lbl = Self::nodes_to_plain_text(children).trim().to_string();
                 if !lbl.is_empty() {
-                    self.pending_list_marker = Some(lbl);
+                    self.anchors.pending_list_marker = Some(lbl);
                 }
                 true
             }
             PdfMarkerTagKind::ListItemBody => {
                 let marker_str = self
+                    .anchors
                     .pending_list_marker
                     .take()
                     .unwrap_or_else(|| "•".to_string());

@@ -38,14 +38,19 @@ fn scan_frame_fonts(
             typst::layout::FrameItem::Text(text) => {
                 let info = text.font.info();
                 let base_family = info.family.clone();
-                let face_spec = crate::font_embed::resolve_word_font_face(text.font.font());
+                let face_spec: super::WordFontFaceSpec =
+                    super::resolve_word_font_face(text.font.font());
                 let is_regular_upright = info.variant.weight == typst::text::FontWeight::REGULAR
                     && info.variant.style == typst::text::FontStyle::Normal;
                 let mut record = |key: String| match chosen.get(&key) {
                     None => {
                         chosen.insert(
                             key,
-                            (is_regular_upright, base_family.clone(), text.font.font().clone()),
+                            (
+                                is_regular_upright,
+                                base_family.clone(),
+                                text.font.font().clone(),
+                            ),
                         );
                     }
                     Some((already_regular, _, _)) if !*already_regular && is_regular_upright => {

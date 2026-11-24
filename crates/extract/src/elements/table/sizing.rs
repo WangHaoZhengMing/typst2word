@@ -176,7 +176,7 @@ impl<'a> ExtractorContext<'a> {
             }
             if total_fr > 0.0 {
                 let col_w = self.current_column_width_pt();
-                let (col_count, col_gutter) = self.active_columns;
+                let (col_count, col_gutter) = self.layout.active_columns;
                 let mut inside_inset_container = false;
                 let right_bound = if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
                     if col_min_x[0] < 4.0 && avail_w_pt < gr - 2.0 {
@@ -190,17 +190,17 @@ impl<'a> ExtractorContext<'a> {
                     } else {
                         gr
                     }
-                } else if col_min_x[0] < self.content_left_pt - 1.5 {
+                } else if col_min_x[0] < self.layout.content_left_pt - 1.5 {
                     col_min_x[0].max(0.0) + avail_w_pt
-                } else if col_count > 1 && col_min_x[0] >= self.content_left_pt - 4.0 {
-                    let cidx = (((col_min_x[0] - self.content_left_pt).max(0.0))
+                } else if col_count > 1 && col_min_x[0] >= self.layout.content_left_pt - 4.0 {
+                    let cidx = (((col_min_x[0] - self.layout.content_left_pt).max(0.0))
                         / (col_w + col_gutter).max(1.0))
                     .floor() as usize;
-                    self.content_left_pt
+                    self.layout.content_left_pt
                         + (cidx.min(col_count - 1) as f64) * (col_w + col_gutter)
                         + col_w
                 } else {
-                    self.content_right_pt
+                    self.layout.content_right_pt
                 };
                 let extra_pad = if col_fr[num_cols - 1] == 0.0 { 4.0 } else { 0.0 };
                 col_widths_pt[num_cols - 1] =
@@ -244,10 +244,10 @@ impl<'a> ExtractorContext<'a> {
                         && right_gap > 20.0
                         && total_table_w < (gr - gl) - 40.0
                         && (left_gap - right_gap).abs() <= 18.0
-                } else if x0 >= self.content_left_pt - 4.0 {
-                    let right_gap = self.content_right_pt - (x0 + total_table_w);
-                    let left_gap_page = x0 - self.content_left_pt;
-                    let left_gap_avail = x0 - (self.content_right_pt - avail_w_pt);
+                } else if x0 >= self.layout.content_left_pt - 4.0 {
+                    let right_gap = self.layout.content_right_pt - (x0 + total_table_w);
+                    let left_gap_page = x0 - self.layout.content_left_pt;
+                    let left_gap_avail = x0 - (self.layout.content_right_pt - avail_w_pt);
                     right_gap > 20.0
                         && total_table_w < avail_w_pt - 40.0
                         && ((left_gap_page > 20.0 && (left_gap_page - right_gap).abs() <= 18.0)

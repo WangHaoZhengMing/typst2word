@@ -19,7 +19,7 @@ impl<'a> ExtractorContext<'a> {
         let (kind, bookmark) = {
             let chain = self.scoped_style_chain(Some(loc));
             let k = FigureKindIr::from_typst_repr(&format!("{:?}", fig.kind.get_ref(chain)));
-            let bm = self.bookmarks.get(&loc).cloned();
+            let bm = self.anchors.bookmarks.get(&loc).cloned();
             (k, bm)
         };
         let id = self.alloc_node_with_fragments(
@@ -61,11 +61,11 @@ impl<'a> ExtractorContext<'a> {
             };
         }
 
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let caption_inlines =
             caption_nodes_opt.map(|cap_nodes| self.extract_inlines_flat(&cap_nodes));
         let body = self.extract_blocks_from_nodes(&body_nodes, list_level, HAlignIr::Center);
-        self.parent_node_stack.pop();
+        self.layout.parent_node_stack.pop();
 
         BlockNode::Figure {
             id,

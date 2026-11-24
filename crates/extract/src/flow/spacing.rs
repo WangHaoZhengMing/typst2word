@@ -127,7 +127,8 @@ impl<'a> ExtractorContext<'a> {
                             Some(SemanticRoleIr::Paragraph),
                         );
                     }
-                    self.reference_layout
+                    self.layout
+                        .reference_layout
                         .entry(*id)
                         .or_default()
                         .flow
@@ -180,7 +181,7 @@ impl<'a> ExtractorContext<'a> {
             let id = block.node_id();
             if !id.is_unset() {
                 let span = BlockLayoutSpanIr::from_start_end(start, end);
-                let entry = self.reference_layout.entry(id).or_default();
+                let entry = self.layout.reference_layout.entry(id).or_default();
                 if matches!(entry.span, BlockLayoutSpanIr::Unmeasured) {
                     entry.span = span;
                 }
@@ -225,6 +226,7 @@ impl<'a> ExtractorContext<'a> {
                     );
                 }
                 let flow = self
+                    .layout
                     .reference_layout
                     .entry(*id)
                     .or_default()
@@ -236,6 +238,7 @@ impl<'a> ExtractorContext<'a> {
                 let id_a = blocks[idx_a].node_id();
                 if !id_a.is_unset() {
                     let flow = self
+                        .layout
                         .reference_layout
                         .entry(id_a)
                         .or_default()

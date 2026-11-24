@@ -43,7 +43,7 @@ impl<'a> ExtractorContext<'a> {
                     let level = entry.level.get();
                     let target_loc = entry.element_location().ok();
                     let target_bookmark = target_loc
-                        .and_then(|loc| self.bookmarks.get(&loc).cloned());
+                        .and_then(|loc| self.anchors.bookmarks.get(&loc).cloned());
 
                     // Split laid-out `OutlineEntry` nodes around `RepeatElem` (the dot leader),
                     // recursing into wrapper `Group`/`Element` frames rather than discarding them

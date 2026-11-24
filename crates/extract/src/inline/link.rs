@@ -24,6 +24,7 @@ impl<'a> ExtractorContext<'a> {
         if let Some(rf) = elem.to_packed::<RefElem>() {
             let target_str = rf.target.resolve().as_str().to_string();
             let anchor = self
+                .anchors
                 .label_bookmarks
                 .get(&target_str)
                 .cloned()
@@ -63,6 +64,7 @@ impl<'a> ExtractorContext<'a> {
                 Some(Destination::Url(u)) => Some(LinkTargetIr::Url(u.to_string())),
                 Some(Destination::Location(target_loc)) => {
                     let anchor = self
+                        .anchors
                         .bookmarks
                         .get(&target_loc)
                         .cloned()

@@ -37,7 +37,7 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::List),
             children,
         );
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let chain = self.scoped_style_chain(Some(loc));
         let default_font_pt =
             Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
@@ -52,7 +52,7 @@ impl<'a> ExtractorContext<'a> {
         }
         let body_indent_pt = Self::resolve_length_pt(list.body_indent.get(chain), default_font_pt);
         let (items, max_label_w_pt) = self.extract_list_items(children, list_level);
-        self.parent_node_stack.pop();
+        self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
         } else {
@@ -88,7 +88,7 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Enum),
             children,
         );
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let chain = self.scoped_style_chain(Some(loc));
         let default_font_pt =
             Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
@@ -103,7 +103,7 @@ impl<'a> ExtractorContext<'a> {
         }
         let body_indent_pt = Self::resolve_length_pt(en.body_indent.get(chain), default_font_pt);
         let (items, max_label_w_pt) = self.extract_enum_items(en, Some(loc), children, list_level);
-        self.parent_node_stack.pop();
+        self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
         } else {
@@ -166,11 +166,11 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Terms),
             children,
         );
-        self.parent_node_stack.push(id);
+        self.layout.parent_node_stack.push(id);
         let chain = self.scoped_style_chain(Some(loc));
         let tight = terms.tight.get(chain);
         let items = self.extract_term_items(children, list_level);
-        self.parent_node_stack.pop();
+        self.layout.parent_node_stack.pop();
         if !items.is_empty() {
             self.report.lists_count += 1;
             blocks.push(BlockNode::Terms { id, items, tight });
@@ -275,7 +275,7 @@ impl<'a> ExtractorContext<'a> {
             let measure = NextBlockLayoutMeasureIr {
                 kind: NextBlockKindIr::ListItemSibling {
                     list_level,
-                    active_columns: self.active_columns.0,
+                    active_columns: self.layout.active_columns.0,
                     prev_item_block_count: items[i].blocks.len(),
                     next_item_starts_with_paragraph: matches!(
                         items[i + 1].blocks.first(),

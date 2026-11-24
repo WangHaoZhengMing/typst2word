@@ -55,6 +55,7 @@ impl<'a> ExtractorContext<'a> {
             // when all lines lie in one fragment, compute exact single-line step from first..last
             // non-empty line indices if needed.
             let single_page = self
+                .layout
                 .reference_layout
                 .get(&id)
                 .is_some_and(|l| l.fragments.len() == 1);
@@ -75,7 +76,11 @@ impl<'a> ExtractorContext<'a> {
                     line_metrics.uniform_baseline_step_pt = Some(exact_step);
                 }
             }
-            self.reference_layout.entry(id).or_default().paragraph_lines = Some(line_metrics);
+            self.layout
+                .reference_layout
+                .entry(id)
+                .or_default()
+                .paragraph_lines = Some(line_metrics);
         }
 
         // Fallback if no `RawLine` tags were found: use `raw.lines` or `raw.text`.
@@ -217,6 +222,35 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
+    pub(crate) fn extract_orphan_raw_line_block(
+        &mut self,
+        raw_line: &Packed<RawLine>,
+        loc: Location,
+        children: &[TreeNode],
+        blocks: &mut Vec<BlockNode>,
+    ) {
+        let mut runs = Vec::new();
+        Self::collect_raw_line_runs(children, &mut runs);
+        if runs.is_empty() {
+            if !raw_line.text.trim().is_empty() {
+                return;
+            }
+            runs.push(TextRunIr {
+                text: raw_line.text.to_string(),
+                font_family: None,
+                is_code: true,
+                ..Default::default()
+            });
+        }
+        self.append_or_create_orphan_raw_line(
+            raw_line.span(),
+            Some(loc),
+            children,
+            runs,
+            blocks,
+        );
+    }
+
     /// Append an orphaned cross-page `RawLine` to the trailing `CodeBlock` (or create a new
     /// continuation `CodeBlock`), merging page fragments and updating laid-out baseline metrics
     /// (`first_baseline_y_pt`, `last_baseline_y_pt`, `uniform_baseline_step_pt`) so continuation
@@ -268,7 +302,7 @@ impl<'a> ExtractorContext<'a> {
                 (id, has_non_empty.then_some((0, 0)))
             };
 
-        let entry = self.reference_layout.entry(code_id).or_default();
+        let entry = self.layout.reference_layout.entry(code_id).or_default();
         for nf in new_frags {
             if let Some(ef) = entry.fragments.iter_mut().find(|f| f.page_idx == nf.page_idx) {
                 let min_x = ef.x_pt.min(nf.x_pt);

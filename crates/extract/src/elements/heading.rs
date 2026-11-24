@@ -81,7 +81,7 @@ impl<'a> ExtractorContext<'a> {
         } else {
             inferred
         };
-        let bookmark = self.bookmarks.get(&loc).cloned();
+        let bookmark = self.anchors.bookmarks.get(&loc).cloned();
         let (numbering, content) =
             self.extract_heading_numbering_and_body(heading, Some(loc), &content_nodes);
         let id = self.alloc_node_with_fragments(
