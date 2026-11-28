@@ -4,6 +4,7 @@
 mod counters;
 mod furniture;
 mod metadata;
+mod running_headers;
 mod sections;
 mod setup;
 

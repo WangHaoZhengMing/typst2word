@@ -29,6 +29,8 @@ pub(crate) struct TraversalScope {
     pub(crate) container_inset_pt: f64,
     /// Horizontal bounds `(left_pt, right_pt)` of the currently active local `Group` or cell frame.
     pub(crate) active_group_bounds_pt: Option<(f64, f64)>,
+    /// Usable inner horizontal width (in pt) available to child blocks inside the current cell/container.
+    pub(crate) active_avail_width_pt: Option<f64>,
     /// Active vertical container height override (`pt`), set while extracting header/footer furniture
     /// so `#block(height: 100%)` resolves against the header/footer margin rather than body height.
     pub(crate) active_region_height_pt: Option<f64>,
@@ -188,6 +190,21 @@ impl<'a> ExtractorContext<'a> {
         } else {
             full_w
         }
+    }
+
+    /// Usable inner horizontal width (in pt) available to child blocks in the current scope.
+    pub(crate) fn current_available_width_pt(&self) -> f64 {
+        self.scope
+            .active_avail_width_pt
+            .or_else(|| {
+                self.scope
+                    .active_group_bounds_pt
+                    .map(|(l, r)| (r - l).max(20.0))
+            })
+            .unwrap_or_else(|| {
+                (self.current_column_width_pt() - self.scope.container_inset_pt).max(20.0)
+            })
+            .max(20.0)
     }
 
     pub(crate) fn current_page_content_height_pt(&self) -> f64 {

@@ -455,6 +455,8 @@ pub enum FieldKindIr {
     NumPages,
     SectionPages,
     PageRef { bookmark: String },
+    /// Word `STYLEREF` field referencing an outline heading level (`"1"`..`"9"`) or style name.
+    StyleRef { target: String },
 }
 
 /// Inline-level document node inside paragraphs, headings, captions, etc.

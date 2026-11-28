@@ -8,7 +8,8 @@ use std::collections::BTreeMap;
 
 use ir::{
     BlockNode, DocumentIr, DocumentSectionIr, EmbeddedFontFaceIr, FontFaceMetricsIr, InlineNode,
-    MetadataIr, NodeId, PageSetupIr, ShapeIr, visit_block_list_mut, visit_page_setup_blocks_mut,
+    MetadataIr, NodeId, OutlineEntryIr, PageSetupIr, ParagraphLineMetricsIr, ShapeIr,
+    visit_block_list_mut, visit_page_setup_blocks_mut,
 };
 
 use crate::objects::paragraph::compute_line_spacing_dxa_with_metrics;
@@ -126,6 +127,24 @@ impl WordDocument {
             return solved.line_dxa;
         }
         compute_line_spacing_dxa_with_metrics(content, line_spacing_pt, &self.font_metrics, None)
+    }
+
+    /// Resolve `w:line` (`1/240` line units) for an [`OutlineEntryIr`], honoring an explicit
+    /// Typst `top-edge` / `bottom-edge` line step (`entry.line_step_pt`) when present.
+    pub fn resolve_outline_line_dxa(&self, entry: &OutlineEntryIr) -> i64 {
+        let synthetic = entry.line_step_pt.map(|step_pt| ParagraphLineMetricsIr {
+            line_count: 1,
+            first_baseline_y_pt: 0.0,
+            last_baseline_y_pt: 0.0,
+            uniform_baseline_step_pt: Some(step_pt),
+            has_tall_inline_object: false,
+        });
+        compute_line_spacing_dxa_with_metrics(
+            &entry.title,
+            entry.line_spacing_pt,
+            &self.font_metrics,
+            synthetic.as_ref(),
+        )
     }
 
     /// Look up the pre-solved `(w:line, is_exact)` for a `CodeBlock` `id`, or compute
@@ -337,10 +356,11 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                             para_lines,
                         );
                         // In Typst, `par.leading` only applies between lines of a multi-line
-                        // paragraph; applying an inflated `w:line > 240` (e.g. `354` on `24pt`
-                        // `Heiti SC`) to a single-line display paragraph adds phantom vertical air.
+                        // paragraph; an inflated `w:line > 240` adds phantom air on single-line
+                        // display titles, while a sub-single `w:line < 240` clips tall ascenders
+                        // (especially inside DrawingML `<wps:txbx>` boxes).
                         if para_lines.is_some_and(|p| p.line_count == 1)
-                            && w_line > 240
+                            && w_line != 240
                             && ir::dominant_inline_font_size_pt(content, 11.0) >= 16.0
                         {
                             w_line = 240;
@@ -599,4 +619,50 @@ fn page_setup_has_cjk(ps: &PageSetupIr) -> bool {
         || ps.first_page_footer.as_deref().is_some_and(blocks_have_cjk)
         || ps.even_page_header.as_deref().is_some_and(blocks_have_cjk)
         || ps.even_page_footer.as_deref().is_some_and(blocks_have_cjk)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ir::TextRunIr;
+
+    #[test]
+    fn resolve_outline_line_dxa_honors_explicit_line_step_pt() {
+        let doc = WordDocument::default();
+        let entry_cjk = OutlineEntryIr {
+            level: 1,
+            prefix: None,
+            title: vec![InlineNode::Text(TextRunIr {
+                text: "摘要".to_string(),
+                font_family: Some("SimSun".to_string()),
+                font_size_pt: Some(12.0),
+                ..Default::default()
+            })],
+            page: "I".to_string(),
+            page_inlines: Vec::new(),
+            target_bookmark: None,
+            indent_pt: Some(0.0),
+            line_spacing_pt: Some(9.24),
+            line_step_pt: Some(19.56),
+        };
+        assert_eq!(doc.resolve_outline_line_dxa(&entry_cjk), 301);
+
+        let entry_latin = OutlineEntryIr {
+            level: 1,
+            prefix: None,
+            title: vec![InlineNode::Text(TextRunIr {
+                text: "Abstract".to_string(),
+                font_family: Some("Times New Roman".to_string()),
+                font_size_pt: Some(12.0),
+                ..Default::default()
+            })],
+            page: "II".to_string(),
+            page_inlines: Vec::new(),
+            target_bookmark: None,
+            indent_pt: Some(0.0),
+            line_spacing_pt: Some(9.24),
+            line_step_pt: Some(19.56),
+        };
+        assert_eq!(doc.resolve_outline_line_dxa(&entry_latin), 340);
+    }
 }

@@ -98,8 +98,10 @@ pub(super) fn realize_document_pairs<'a>(
                     let strong = !pb.weak.get(pb_chain);
 
                     if is_set_page_synthetic {
-                        if page_has_content && has_following_content && !pb.boundary.get(pb_chain) {
-                            explicit_breaks.push((pb_item, pb_chain, run_start + offset));
+                        if page_has_content && has_following_content {
+                            if !pb.boundary.get(pb_chain) {
+                                explicit_breaks.push((pb_item, pb_chain, run_start + offset));
+                            }
                             page_has_content = false;
                         }
                     } else if strong {
@@ -172,7 +174,8 @@ pub(super) fn realize_document_pairs<'a>(
             prev_chain = Some(chain);
         }
 
-        if !item.is::<TagElem>() {
+        let is_page_leading = !page_has_content;
+        if !item.is::<TagElem>() && !item.to_packed::<VElem>().is_some_and(|v| v.weak.get(chain)) {
             page_has_content = true;
         }
 
@@ -181,7 +184,10 @@ pub(super) fn realize_document_pairs<'a>(
             .to_packed::<TagElem>()
             .is_some_and(|t| matches!(t.tag, Tag::Start(..)));
 
-        if !already_tagged && should_wrap_layout_item(item, chain) {
+        if !already_tagged
+            && (should_wrap_layout_item(item, chain)
+                || (is_page_leading && is_leading_non_weak_v(item, chain)))
+        {
             wrap_item_with_internal_tag(&mut out, item, chain, i, engine, locator, arenas);
         } else {
             out.push((item, chain));
@@ -191,6 +197,21 @@ pub(super) fn realize_document_pairs<'a>(
     }
 
     out
+}
+
+#[inline]
+fn is_leading_non_weak_v(item: &Content, chain: StyleChain<'_>) -> bool {
+    !is_cetz_span(item.span())
+        && item.to_packed::<VElem>().is_some_and(|v| {
+            !v.weak.get(chain)
+                && matches!(
+                    v.amount,
+                    Spacing::Rel(rel)
+                        if rel.rel.get() > 0.0
+                            || rel.abs.abs.to_pt() >= 2.0
+                            || rel.abs.em.get() > 0.0
+                )
+        })
 }
 
 #[inline]

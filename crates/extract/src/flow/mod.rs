@@ -35,6 +35,8 @@ impl<'a> ExtractorContext<'a> {
         list_level: usize,
         inherited_align: HAlignIr,
     ) -> Vec<BlockNode> {
+        let coalesced_storage = Self::coalesce_split_table_fragments(nodes);
+        let nodes = coalesced_storage.as_deref().unwrap_or(nodes);
         let mut blocks = Vec::new();
         let mut stray_inlines: Vec<TreeNode> = Vec::new();
         let mut block_source_spans: Vec<(
@@ -43,18 +45,23 @@ impl<'a> ExtractorContext<'a> {
             Option<(usize, f64, f64)>,
         )> = Vec::new();
 
-        for (idx, node) in nodes.iter().enumerate() {
+        let mut idx = 0;
+        while idx < nodes.len() {
+            let node = &nodes[idx];
             if self.is_footnote_separator_node(nodes, idx) {
+                idx += 1;
                 continue;
             }
             if matches!(blocks.last(), Some(BlockNode::CodeBlock { .. }))
                 && stray_inlines.is_empty()
                 && matches!(node, TreeNode::Element { elem, .. } if elem.is::<typst::text::LinebreakElem>())
             {
+                idx += 1;
                 continue;
             }
             if Self::is_stray_inline_node_at(nodes, idx, !stray_inlines.is_empty()) {
                 stray_inlines.push(node.clone());
+                idx += 1;
                 continue;
             }
             if !stray_inlines.is_empty() {
@@ -90,6 +97,20 @@ impl<'a> ExtractorContext<'a> {
                     }
                 }
             }
+            if list_level == 0
+                && self.scope.active_group_bounds_pt.is_none()
+                && let Some((consumed, run_page_idx, placed_block)) =
+                    self.try_extract_placed_page_run(&nodes[idx..], list_level, inherited_align)
+            {
+                blocks.push(placed_block);
+                if self.should_insert_pagebreak_after_placed_run(&nodes[idx + consumed..], run_page_idx)
+                    && !matches!(blocks.last(), Some(BlockNode::PageBreak))
+                {
+                    blocks.push(BlockNode::PageBreak);
+                }
+                idx += consumed;
+                continue;
+            }
             let before_len = blocks.len();
             self.extract_block_from_node(node, &mut blocks, list_level, inherited_align);
             if blocks.len() > before_len {
@@ -98,6 +119,7 @@ impl<'a> ExtractorContext<'a> {
                 let last_y = self.nodes_last_page_bottom_y(single_slice);
                 block_source_spans.push((blocks.len() - 1, first_y, last_y));
             }
+            idx += 1;
         }
 
         if !stray_inlines.is_empty() {
@@ -392,11 +414,12 @@ impl<'a> ExtractorContext<'a> {
         blocks: &mut Vec<BlockNode>,
         align: HAlignIr,
     ) {
-        let inferred_align = self.infer_node_halign(stray).unwrap_or(align);
-        let mut eff_align = if inferred_align == HAlignIr::Left && align != HAlignIr::Left {
+        let mut eff_align = if let Some(explicit) = Self::find_explicit_align_elem(stray) {
+            explicit
+        } else if align != HAlignIr::Left {
             align
         } else {
-            inferred_align
+            self.infer_node_halign(stray).unwrap_or(HAlignIr::Left)
         };
 
         let mut line_spans: Vec<(f64, f64, f64)> = Vec::new();

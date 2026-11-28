@@ -97,6 +97,9 @@ impl<'a> ExtractorContext<'a> {
         let metadata = self.extract_metadata();
         let mut page_setups = Vec::new();
         let mut page_styles = Vec::new();
+        let mut page_headings = Vec::new();
+        let mut active_h1 = None;
+        let mut active_h2 = None;
         let saved_groups = self.anchors.logical_child_groups.clone();
         for index in 0..self.compiled.document.pages().len() {
             self.anchors.logical_child_groups = saved_groups.clone();
@@ -106,13 +109,19 @@ impl<'a> ExtractorContext<'a> {
             }
             page_styles.push(self.doc_styles.clone());
             let nodes = self.build_frame_tree(&frame, Point::zero());
+            page_headings.push(self.collect_page_active_headings(
+                &nodes,
+                &mut active_h1,
+                &mut active_h2,
+            ));
             page_setups.push(self.extract_page_setup(index, &nodes));
         }
         self.anchors.logical_child_groups = saved_groups;
         self.anchors.pending_split_group = None;
 
         // Consolidate consecutive pages into Word sections.
-        let section_plans = consolidate_page_sections(&page_setups, &page_styles);
+        let section_plans =
+            consolidate_page_sections(&page_setups, &page_styles, &page_headings);
 
         let mut sections: Vec<_> = section_plans
             .into_iter()

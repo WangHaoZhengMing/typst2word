@@ -12,8 +12,8 @@ use typst::text::TextElem;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
-    BlockNode, BordersIr, HAlignIr, SemanticRoleIr, SidesPtIr, TableCellIr, TableIr, TableKindIr,
-    TableRowIr, VAlignIr,
+    BlockNode, BordersIr, HAlignIr, NodeId, ParagraphStyleIr, SemanticRoleIr, SidesPtIr,
+    TableCellIr, TableIr, TableKindIr, TableRowIr, VAlignIr,
 };
 
 impl<'a> ExtractorContext<'a> {
@@ -195,6 +195,9 @@ impl<'a> ExtractorContext<'a> {
                 let nl = cur_l + pad_left_pt;
                 let nr = (cur_r - pad_right_pt).max(nl + 20.0);
                 ctx.scope.active_group_bounds_pt = Some((nl, nr));
+                let cur_avail = ctx.current_available_width_pt();
+                ctx.scope.active_avail_width_pt =
+                    Some((cur_avail - pad_left_pt - pad_right_pt).max(20.0));
             }
             ctx.extract_blocks_from_nodes(children, list_level, inherited_align)
         });
@@ -470,6 +473,7 @@ impl<'a> ExtractorContext<'a> {
                     let cell_blocks = self.with_scope(|ctx| {
                         ctx.scope.group_origin_offset = local_offset;
                         ctx.scope.active_group_bounds_pt = Some((*sx, *sx + sw.max(20.0)));
+                        ctx.scope.active_avail_width_pt = Some(sw.max(20.0));
                         ctx.scope.container_inset_pt = 0.0;
                         ctx.extract_blocks_from_nodes(snodes, list_level, HAlignIr::Left)
                     });
@@ -611,15 +615,92 @@ impl<'a> ExtractorContext<'a> {
             let (_, local_y, _) =
                 crate::frame_tree::decode_page_and_local_y(pos.y.to_pt(), pos.x.to_pt());
             let page_bottom_y = self.layout.content_bottom_pt.max(72.0);
-            if self.scope.active_region_height_pt.is_none()
+            let triggers_pagebreak = self.scope.active_region_height_pt.is_none()
                 && self.scope.active_group_bounds_pt.is_none()
                 && (rel.rel.get() >= 0.95
                     || (h_pt >= 72.0 && local_y + h_pt >= page_bottom_y - 2.0))
                 && !blocks.is_empty()
-                && !matches!(blocks.last(), Some(BlockNode::PageBreak))
-            {
+                && !matches!(blocks.last(), Some(BlockNode::PageBreak));
+            if triggers_pagebreak {
                 blocks.push(BlockNode::PageBreak);
+            } else if self.scope.active_region_height_pt.is_none()
+                && self.scope.active_group_bounds_pt.is_none()
+                && (blocks.is_empty() || matches!(blocks.last(), Some(BlockNode::PageBreak)))
+                && (2.0..page_content_h * 0.85).contains(&h_pt)
+            {
+                // Preserve non-weak `#v(H)` at the start of a section or page (where there is no
+                // preceding block's `space_after_pt` to expand) using an exact-height spacer paragraph.
+                blocks.push(BlockNode::Paragraph {
+                    id: NodeId::UNSET,
+                    content: Vec::new(),
+                    style: ParagraphStyleIr {
+                        line_spacing_pt: Some(h_pt),
+                        space_before_pt: 0.0,
+                        space_after_pt: 0.0,
+                        resolved_font_size_pt: None,
+                        ..Default::default()
+                    },
+                    bookmark: None,
+                });
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn leading_non_weak_v_at_top_of_page_emits_exact_spacer_while_weak_v_collapses() {
+        let src = r#"
+#set page(paper: "a4", margin: 72pt)
+#v(23pt)
+First Heading
+
+#pagebreak()
+#v(23pt, weak: true)
+Second Heading
+
+#set page(margin: 80pt)
+#v(23pt)
+Section Two Heading
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        assert!(doc.blocks.len() >= 3, "expected leading spacer + paragraphs: {:?}", doc.blocks);
+        match &doc.blocks[0] {
+            BlockNode::Paragraph { content, style, .. } => {
+                assert!(content.is_empty());
+                assert!(style.resolved_font_size_pt.is_none());
+                assert_eq!(style.line_spacing_pt, Some(23.0));
+            }
+            other => panic!("expected exact 23pt spacer paragraph, got {other:?}"),
+        }
+        // After PageBreak, weak `#v(23pt, weak: true)` must collapse cleanly without emitting a spacer.
+        let pb_idx = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, BlockNode::PageBreak))
+            .expect("expected PageBreak");
+        match &doc.blocks[pb_idx + 1] {
+            BlockNode::Paragraph { content, .. } => {
+                assert!(!content.is_empty(), "weak v after pagebreak must not emit empty spacer");
+            }
+            other => panic!("expected text paragraph after PageBreak, got {other:?}"),
+        }
+        assert!(!doc.sections.is_empty(), "expected second section after #set page");
+        match &doc.sections[0].blocks[0] {
+            BlockNode::Paragraph { content, style, .. } => {
+                assert!(content.is_empty());
+                assert!(style.resolved_font_size_pt.is_none());
+                assert_eq!(style.line_spacing_pt, Some(23.0));
+            }
+            other => panic!("expected exact 23pt spacer at start of second section, got {other:?}"),
         }
     }
 }

@@ -3,8 +3,9 @@
 use std::collections::HashMap;
 
 use typst::foundations::{Content, Smart, StyleChain};
+use typst::introspection::Location;
 use typst::layout::grid::resolve::{Cell, CellGrid, LinePosition};
-use typst::layout::{GridCell, GridElem};
+use typst::layout::{AlignElem, Alignment, GridCell, GridElem, HAlignment, VAlignment};
 use typst::model::{EnumElem, ListElem, TableCell, TableElem};
 use typst::pdf::TableCellKind;
 
@@ -17,7 +18,12 @@ impl<'a> ExtractorContext<'a> {
     pub(crate) fn collect_table_cell_nodes(nodes: &[TreeNode], out: &mut CellNodeMap) {
         for node in nodes {
             match node {
-                TreeNode::Element { elem, children, .. } => {
+                TreeNode::Element {
+                    elem,
+                    loc,
+                    children,
+                    ..
+                } => {
                     if let Some(tc) = elem.to_packed::<TableCell>() {
                         if tc.is_repeated.get(StyleChain::default()) {
                             continue;
@@ -26,12 +32,19 @@ impl<'a> ExtractorContext<'a> {
                             tc.x.get(StyleChain::default()),
                             tc.y.get(StyleChain::default()),
                         ) {
+                            if matches!(
+                                tc.kind.get(StyleChain::default()),
+                                Smart::Custom(TableCellKind::Header(..))
+                            ) && out.contains_key(&(x, y))
+                            {
+                                continue;
+                            }
                             let size = Self::find_group_size(children);
                             out.entry((x, y))
-                                .and_modify(|(_, existing_children, _)| {
+                                .and_modify(|(_, _, existing_children, _)| {
                                     existing_children.extend(children.iter().cloned());
                                 })
-                                .or_insert_with(|| (elem.clone(), children.clone(), size));
+                                .or_insert_with(|| (elem.clone(), *loc, children.clone(), size));
                         }
                         continue;
                     }
@@ -45,10 +58,10 @@ impl<'a> ExtractorContext<'a> {
                         ) {
                             let size = Self::find_group_size(children);
                             out.entry((x, y))
-                                .and_modify(|(_, existing_children, _)| {
+                                .and_modify(|(_, _, existing_children, _)| {
                                     existing_children.extend(children.iter().cloned());
                                 })
-                                .or_insert_with(|| (elem.clone(), children.clone(), size));
+                                .or_insert_with(|| (elem.clone(), *loc, children.clone(), size));
                         }
                         continue;
                     }
@@ -70,17 +83,17 @@ impl<'a> ExtractorContext<'a> {
                     {
                         let mut temp = HashMap::new();
                         Self::collect_table_cell_nodes(children, &mut temp);
-                        for ((x, y), (ce, cc, sz)) in temp {
+                        for ((x, y), (ce, cloc, cc, sz)) in temp {
                             let final_sz = if sz.x.to_pt() > 0.0 {
                                 sz
                             } else {
                                 group.frame.size()
                             };
                             out.entry((x, y))
-                                .and_modify(|(_, existing_children, _)| {
+                                .and_modify(|(_, _, existing_children, _)| {
                                     existing_children.extend(cc.iter().cloned());
                                 })
-                                .or_insert((ce, cc, final_sz));
+                                .or_insert((ce, cloc, cc, final_sz));
                         }
                         continue;
                     }
@@ -234,24 +247,57 @@ impl<'a> ExtractorContext<'a> {
         borders
     }
 
+    fn combine_cell_alignment(
+        explicit: Smart<Alignment>,
+        inherited: Alignment,
+    ) -> (HAlignIr, VAlignIr) {
+        let exp = match explicit {
+            Smart::Custom(a) => Some(a),
+            Smart::Auto => None,
+        };
+        let hx = exp.and_then(|a| a.x()).or_else(|| inherited.x());
+        let vy = exp.and_then(|a| a.y()).or_else(|| inherited.y());
+        let ha = match hx {
+            Some(HAlignment::Center) => HAlignIr::Center,
+            Some(HAlignment::Right | HAlignment::End) => HAlignIr::Right,
+            _ => HAlignIr::Left,
+        };
+        let va = match vy {
+            Some(VAlignment::Horizon) => VAlignIr::Center,
+            Some(VAlignment::Bottom) => VAlignIr::Bottom,
+            _ => VAlignIr::Top,
+        };
+        (ha, va)
+    }
+
     pub(crate) fn extract_cell_props(
+        &self,
         elem: &Content,
+        cell_loc: Location,
+        table_loc: Option<Location>,
         default_is_header: bool,
         is_semantic_table: bool,
     ) -> (SidesPtIr, HAlignIr, VAlignIr, bool) {
         let grid_def = SidesPtIr::zero();
+        let cell_chain = if self.compiled.semantics.get(cell_loc).is_some() {
+            self.scoped_style_chain(Some(cell_loc))
+        } else {
+            self.scoped_style_chain(table_loc)
+        };
+        let inherited_align = cell_chain.get(AlignElem::alignment);
+
         if let Some(tc) = elem.to_packed::<TableCell>() {
-            let (ha, va) = Self::alignment_to_ir(tc.align.get(StyleChain::default()));
-            let inset = Self::sides_rel_length_to_pt(&tc.inset.get(StyleChain::default()));
+            let (ha, va) = Self::combine_cell_alignment(tc.align.get(cell_chain), inherited_align);
+            let inset = Self::sides_rel_length_to_pt(&tc.inset.get(cell_chain));
             let is_header = matches!(
-                tc.kind.get(StyleChain::default()),
+                tc.kind.get(cell_chain),
                 Smart::Custom(TableCellKind::Header(..))
             ) || default_is_header;
             (inset, ha, va, is_header)
         } else if let Some(gc) = elem.to_packed::<GridCell>() {
-            let (ha, va) = Self::alignment_to_ir(gc.align.get(StyleChain::default()));
+            let (ha, va) = Self::combine_cell_alignment(gc.align.get(cell_chain), inherited_align);
             let inset = Self::sides_rel_length_to_pt_with_default(
-                &gc.inset.get(StyleChain::default()),
+                &gc.inset.get(cell_chain),
                 grid_def,
             );
             (inset, ha, va, default_is_header)

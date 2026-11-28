@@ -123,6 +123,7 @@ impl<'a> DocxWriter<'a> {
                 body: Vec::new(),
                 align: word_construct::model::HAlignIr::Left,
                 placed_offset_pt: None,
+                placed_page_relative: false,
                 baseline_shift_pt: None,
             };
             out.push_str(&shape_to_drawingml_run(self, &spacer));

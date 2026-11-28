@@ -49,11 +49,28 @@ pub(crate) fn render_textbox_blocks_with_first_override(
                 } else {
                     0
                 };
-                let line_dxa = writer.doc.resolve_paragraph_line_dxa(
+                let mut line_dxa = writer.doc.resolve_paragraph_line_dxa(
                     *id,
                     content,
                     style.line_spacing_pt,
                 );
+                let has_explicit_linebreak = content
+                    .iter()
+                    .any(|inl| matches!(inl, InlineNode::LineBreak));
+                let is_single_line_para = writer
+                    .doc
+                    .node(*id)
+                    .and_then(|n| n.paragraph_line)
+                    .is_none_or(|p| !p.is_multiline);
+                if line_dxa < 240
+                    && !style.ends_with_explicit_linebreak
+                    && !has_explicit_linebreak
+                    && (is_single_line_para
+                        || (len == 1 && idx == 0)
+                        || word_construct::model::dominant_inline_font_size_pt(content, 11.0) >= 12.0)
+                {
+                    line_dxa = 240;
+                }
                 out.push_str(&render_inline_nodes_as_txbx_para_with_line_dxa(
                     content,
                     style.align,
@@ -65,11 +82,14 @@ pub(crate) fn render_textbox_blocks_with_first_override(
             BlockNode::Heading { content, align, .. }
             | BlockNode::Title { content, align, .. } => {
                 let after_dxa = if idx + 1 < len { 120 } else { 0 };
-                let line_dxa = writer.doc.resolve_paragraph_line_dxa(
-                    word_construct::model::NodeId::UNSET,
-                    content,
-                    None,
-                );
+                let line_dxa = writer
+                    .doc
+                    .resolve_paragraph_line_dxa(
+                        word_construct::model::NodeId::UNSET,
+                        content,
+                        None,
+                    )
+                    .max(240);
                 out.push_str(&render_inline_nodes_as_txbx_para_with_line_dxa(
                     content,
                     *align,
@@ -291,7 +311,7 @@ pub(crate) fn render_inline_nodes_to_wml(
                 out.push_str("<w:r><w:tab/></w:r>");
             }
             InlineNode::HorizontalSpace { width_pt, .. } => {
-                let spaces = ((width_pt / 3.5).round() as usize).clamp(1, 8);
+                let spaces = ((width_pt / 5.0).round() as usize).clamp(1, 8);
                 let s = "\u{00A0}".repeat(spaces);
                 out.push_str(&format!(
                     r#"<w:r><w:t xml:space="preserve">{s}</w:t></w:r>"#

@@ -1,6 +1,8 @@
 //! Paragraph baseline line-spacing metrics and inline-shape line-context measurement.
 
+use typst::foundations::StyleChain;
 use typst::layout::Point;
+use typst::text::{BottomEdge, TextElem, TopEdge};
 
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
@@ -10,6 +12,28 @@ use ir::{
 };
 
 impl<'a> ExtractorContext<'a> {
+    /// When a scope sets an explicit length `text(top-edge: ..., bottom-edge: ...)` (e.g.
+    /// `top-edge: 0.86em, bottom-edge: 0.14em`), Typst's line box height + leading determines the
+    /// exact baseline step `top_pt + bot_pt + leading_pt` even for 1-line paragraphs and TOC entries.
+    pub(crate) fn explicit_text_edge_line_step_pt(
+        chain: StyleChain<'_>,
+        font_pt: f64,
+        leading_pt: f64,
+    ) -> Option<f64> {
+        let TopEdge::Length(top_len) = chain.get(TextElem::top_edge) else {
+            return None;
+        };
+        let top_pt = Self::resolve_length_pt(top_len, font_pt).max(0.0);
+        if top_pt < 0.40 * font_pt {
+            return None;
+        }
+        let bot_pt = match chain.get(TextElem::bottom_edge) {
+            BottomEdge::Length(bot_len) => (-Self::resolve_length_pt(bot_len, font_pt)).max(0.0),
+            _ => 0.0,
+        };
+        Some(top_pt + bot_pt + leading_pt)
+    }
+
     /// Measure laid-out normal-text baseline Y coordinates and compute the uniform baseline step
     /// ($\Delta y = y_{k+1} - y_k$) for a paragraph in Typst's reference layout.
     ///

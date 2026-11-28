@@ -36,14 +36,13 @@ impl<'a> DocxWriter<'a> {
         let tab_pos = pt_to_dxa(content_w_pt);
         let num_entries = entries.len();
         for (idx, entry) in entries.iter().enumerate() {
-            let indent = (entry.level.saturating_sub(1)) * 250;
-            // Calibrate `w:line` from the entry's font metrics (`WordLineBox`) with zero artificial
-            // inter-entry `before`/`after` padding so CJK and Western TOC rows match Typst's `par.leading`.
-            let line_dxa = self.doc.resolve_paragraph_line_dxa(
-                word_construct::model::NodeId::UNSET,
-                &entry.title,
-                None,
-            );
+            let indent = entry
+                .indent_pt
+                .map(pt_to_dxa)
+                .unwrap_or_else(|| (entry.level.saturating_sub(1)) as i64 * 250);
+            // Calibrate `w:line` from the entry's font metrics (`WordLineBox`) and Typst
+            // `par.leading` / `line_step_pt` with zero artificial inter-entry padding so TOC row pitch matches.
+            let line_dxa = self.doc.resolve_outline_line_dxa(entry);
             let after = if idx + 1 == num_entries { 80 } else { 0 };
             let _ = write!(
                 out,

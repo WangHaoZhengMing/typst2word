@@ -28,6 +28,7 @@ pub enum TableCellSlotConstruct<'a> {
         cell: &'a TableCellIr,
         vmerge: Option<VMergeState>,
         width_dxa: i64,
+        valign: VAlignIr,
     },
     /// Word `<w:vMerge/>` continuation placeholder for a cell spanning from an earlier row.
     VMergeContinue {
@@ -185,7 +186,35 @@ impl<'a> TableConstruct<'a> {
                 let min_height_dxa = if is_exact_height {
                     row.height_pt.map(|h| pt_to_dxa(h).max(10))
                 } else {
-                    row.height_pt.map(pt_to_dxa).filter(|&h_dxa| h_dxa > 40)
+                    row.height_pt.and_then(|h| {
+                        let raw_dxa = pt_to_dxa(h);
+                        if raw_dxa <= 40 {
+                            return None;
+                        }
+                        let min_v_mar_dxa = row
+                            .cells
+                            .iter()
+                            .filter(|c| effective_table_cell_valign(kind, row.height_pt, c) != VAlignIr::Center)
+                            .map(|c| {
+                                let eff_va = effective_table_cell_valign(kind, row.height_pt, c);
+                                let role = resolve_table_cell_role(kind, &c.blocks);
+                                let m = crate::WordCellMarginsDxa::solve_for_row_with_valign(
+                                    c.inset.top,
+                                    c.inset.bottom,
+                                    c.inset.left,
+                                    c.inset.right,
+                                    role,
+                                    false,
+                                    true,
+                                    eff_va,
+                                    row_idx + 1 == num_rows,
+                                );
+                                m.top_dxa + m.bottom_dxa
+                            })
+                            .min()
+                            .unwrap_or(0);
+                        Some((raw_dxa - min_v_mar_dxa).max(40))
+                    })
                 };
 
                 let cells = Self::expand_row_cell_slots(table, row_idx, num_cols);
@@ -233,10 +262,12 @@ impl<'a> TableConstruct<'a> {
                     .sum();
                 let width_dxa = pt_to_dxa(cell_w_pt).max(144);
                 let vmerge = (cell.rowspan > 1).then_some(VMergeState::Restart);
+                let valign = effective_table_cell_valign(table.kind, row.height_pt, cell);
                 slots.push(TableCellSlotConstruct::Primary {
                     cell,
                     vmerge,
                     width_dxa,
+                    valign,
                 });
                 x += span_cols;
                 continue;
@@ -279,6 +310,41 @@ impl<'a> TableConstruct<'a> {
         }
         slots
     }
+}
+
+/// Promote symmetric-inset single-line cells inside an explicit-height `SemanticTable` row
+/// from `VAlignIr::Top` to `VAlignIr::Center` so Word centers Latin and CJK ink uniformly within
+/// the fixed `w:trHeight` band just as Typst's symmetric `5pt` top/bottom inset does.
+pub fn effective_table_cell_valign(
+    kind: TableKindIr,
+    row_height_pt: Option<f64>,
+    cell: &TableCellIr,
+) -> VAlignIr {
+    if kind != TableKindIr::SemanticTable || cell.valign != VAlignIr::Top {
+        return cell.valign;
+    }
+    let Some(h) = row_height_pt else {
+        return cell.valign;
+    };
+    if h < 12.0
+        || cell.inset.top < 2.0
+        || (cell.inset.top - cell.inset.bottom).abs() > 1.0
+        || cell.blocks.len() != 1
+    {
+        return cell.valign;
+    }
+    if let BlockNode::Paragraph { content, style, .. } = &cell.blocks[0] {
+        let has_linebreak = content.iter().any(|i| matches!(i, InlineNode::LineBreak));
+        if has_linebreak || style.ends_with_explicit_linebreak {
+            return cell.valign;
+        }
+        let dom_sz =
+            ir::dominant_inline_font_size_pt(content, style.resolved_font_size_pt.unwrap_or(11.0));
+        if (h - (cell.inset.top + cell.inset.bottom + dom_sz)).abs() <= 4.5 {
+            return VAlignIr::Center;
+        }
+    }
+    cell.valign
 }
 
 /// Map [`TableKindIr`] and cell content to [`TableCellRole`].
@@ -334,10 +400,12 @@ pub fn solve_table_cell_paragraph_style(
         TableKindIr::StyledContainer => {}
         TableKindIr::SemanticTable => {
             if content_has_cjk_chars(content) {
+                let dom_sz = ir::dominant_inline_font_size_pt(content, 11.0).max(6.0);
+                let cap_pt = (0.45 * dom_sz).max(4.5);
                 cell_style.line_spacing_pt = Some(
                     cell_style
                         .line_spacing_pt
-                        .map_or(4.5, |ls| ls.min(4.5)),
+                        .map_or(cap_pt, |ls| ls.min(cap_pt)),
                 );
             } else if let Some(ls) = cell_style.line_spacing_pt {
                 cell_style.line_spacing_pt = Some(ls.min(6.5));

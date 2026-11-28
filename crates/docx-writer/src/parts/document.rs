@@ -163,7 +163,14 @@ impl<'a> DocxWriter<'a> {
     }
 
     pub(crate) fn first_block_first_line_metrics(&self) -> (Option<&str>, Option<f64>, bool) {
-        let (inlines, default_sz) = match self.current_blocks.first() {
+        let first_real_block = self.current_blocks.iter().find(|b| {
+            !matches!(
+                b,
+                BlockNode::Paragraph { content, style, .. }
+                    if content.is_empty() && style.resolved_font_size_pt.is_none()
+            )
+        });
+        let (inlines, default_sz) = match first_real_block {
             Some(BlockNode::Heading { level, content, .. }) => {
                 let dsz = match level {
                     1 => 15.4,

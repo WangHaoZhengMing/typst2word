@@ -1,6 +1,13 @@
 //! Dynamic page-counter normalization in headers & footers.
 
-use ir::{BlockNode, FieldKindIr, InlineNode, PageSetupIr, TextRunIr};
+use ir::{BlockNode, FieldKindIr, InlineNode, PageNumberFormatIr, PageSetupIr, TextRunIr};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CounterNumeralSystem {
+    Arabic,
+    UpperRoman,
+    LowerRoman,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum DenominatorFieldKind {
@@ -14,6 +21,7 @@ enum DenominatorFieldKind {
 struct DynamicCounterPattern {
     prefix: String,
     start_val: u64,
+    numeral_system: CounterNumeralSystem,
     /// Optional `(mid_sep, denom_val, field_kind, tail_suffix)` when the suffix carries a
     /// total-page count such as `" / 41"`, `" of 10"`, or `" 页 / 共 10 页"`.
     denominator: Option<(String, u64, DenominatorFieldKind, String)>,
@@ -21,37 +29,12 @@ struct DynamicCounterPattern {
 }
 
 /// Detect monotonically incrementing static page counters (e.g. Touying's `1 / 41`, `2 / 41`,
-/// Polylux slide counters, or custom `context` footers) across consecutive pages sharing the same
-/// page box and normalize them into dynamic Word `PAGE` / `NUMPAGES` fields so consecutive pages
-/// consolidate into clean Word sections.
+/// Polylux slide counters, Roman frontmatter `I..XIII`, or custom `context` footers) across
+/// consecutive pages sharing the same page box and normalize them into dynamic Word `PAGE` /
+/// `NUMPAGES` / `SECTIONPAGES` fields so consecutive pages consolidate into clean Word sections.
 pub(super) fn normalize_dynamic_page_counters(setups: &mut [PageSetupIr]) {
-    let total_doc_pages = setups.len();
-    let mut start = 0;
-    while start < total_doc_pages {
-        let mut end = start + 1;
-        while end < total_doc_pages && setups[end].has_same_page_box(&setups[start]) {
-            end += 1;
-        }
-        if end - start >= 2 {
-            for is_header in [false, true] {
-                if !try_normalize_slot_counter(
-                    &mut setups[start..end],
-                    start,
-                    total_doc_pages,
-                    is_header,
-                ) && end - start >= 3
-                {
-                    // Also handle a distinct/blank first page followed by incrementing pages.
-                    let _ = try_normalize_slot_counter(
-                        &mut setups[start + 1..end],
-                        start + 1,
-                        total_doc_pages,
-                        is_header,
-                    );
-                }
-            }
-        }
-        start = end;
+    for is_header in [false, true] {
+        normalize_slot_counters_across_doc(setups, is_header);
     }
 }
 
@@ -71,17 +54,134 @@ fn slot_blocks_mut(setup: &mut PageSetupIr, is_header: bool) -> &mut [BlockNode]
     }
 }
 
-fn try_normalize_slot_counter(
+fn slot_leaf_count(setup: &PageSetupIr, is_header: bool) -> usize {
+    let mut texts = Vec::new();
+    collect_blocks_texts(slot_blocks(setup, is_header), &mut texts);
+    texts.len()
+}
+
+fn advance_logical_tracking(
+    setup: &PageSetupIr,
+    expected_logical_page_num: &mut u64,
+    prev_format: &mut Option<PageNumberFormatIr>,
+) {
+    let cur = setup.page_number_start.unwrap_or(*expected_logical_page_num);
+    *expected_logical_page_num = cur + 1;
+    *prev_format = setup.page_number_format;
+}
+
+fn normalize_slot_counters_across_doc(setups: &mut [PageSetupIr], is_header: bool) {
+    let total_doc_pages = setups.len();
+    let mut expected_logical_page_num: u64 = 1;
+    let mut prev_format: Option<PageNumberFormatIr> = None;
+
+    let mut box_start = 0;
+    while box_start < total_doc_pages {
+        let mut box_end = box_start + 1;
+        while box_end < total_doc_pages && setups[box_end].has_same_page_box(&setups[box_start]) {
+            box_end += 1;
+        }
+
+        let mut pos = box_start;
+        while pos < box_end {
+            if blocks_have_page_field(slot_blocks(&setups[pos], !is_header)) {
+                advance_logical_tracking(
+                    &setups[pos],
+                    &mut expected_logical_page_num,
+                    &mut prev_format,
+                );
+                pos += 1;
+                continue;
+            }
+            if blocks_have_page_field(slot_blocks(&setups[pos], is_header)) {
+                let mut sub_end = pos + 1;
+                while sub_end < box_end
+                    && setups[sub_end].page_number_start.is_none()
+                    && blocks_have_page_field(slot_blocks(&setups[sub_end], is_header))
+                {
+                    sub_end += 1;
+                }
+                let _ = normalize_static_denominator_after_page_field(
+                    &mut setups[pos..sub_end],
+                    total_doc_pages,
+                    is_header,
+                );
+                for s in &setups[pos..sub_end] {
+                    advance_logical_tracking(s, &mut expected_logical_page_num, &mut prev_format);
+                }
+                pos = sub_end;
+                continue;
+            }
+
+            let leaf_count = slot_leaf_count(&setups[pos], is_header);
+            if leaf_count == 0 {
+                advance_logical_tracking(
+                    &setups[pos],
+                    &mut expected_logical_page_num,
+                    &mut prev_format,
+                );
+                pos += 1;
+                continue;
+            }
+
+            let mut leaf_end = pos + 1;
+            while leaf_end < box_end
+                && setups[leaf_end].page_number_start.is_none()
+                && !blocks_have_page_field(slot_blocks(&setups[leaf_end], !is_header))
+                && !blocks_have_page_field(slot_blocks(&setups[leaf_end], is_header))
+                && slot_leaf_count(&setups[leaf_end], is_header) == leaf_count
+            {
+                leaf_end += 1;
+            }
+
+            if leaf_end - pos < 2 {
+                advance_logical_tracking(
+                    &setups[pos],
+                    &mut expected_logical_page_num,
+                    &mut prev_format,
+                );
+                pos += 1;
+                continue;
+            }
+
+            if let Some(run_len) = try_normalize_maximal_counter_prefix(
+                &mut setups[pos..leaf_end],
+                pos,
+                total_doc_pages,
+                is_header,
+                expected_logical_page_num,
+                prev_format,
+            ) {
+                let start_val = setups[pos]
+                    .page_number_start
+                    .unwrap_or(expected_logical_page_num);
+                expected_logical_page_num = start_val + run_len as u64;
+                prev_format = setups[pos + run_len - 1].page_number_format;
+                pos += run_len;
+            } else {
+                advance_logical_tracking(
+                    &setups[pos],
+                    &mut expected_logical_page_num,
+                    &mut prev_format,
+                );
+                pos += 1;
+            }
+        }
+
+        box_start = box_end;
+    }
+}
+
+fn try_normalize_maximal_counter_prefix(
     slice: &mut [PageSetupIr],
     start_page_idx: usize,
     total_doc_pages: usize,
     is_header: bool,
-) -> bool {
+    expected_logical_page_num: u64,
+    prev_format: Option<PageNumberFormatIr>,
+) -> Option<usize> {
     if slice.len() < 2 {
-        return false;
-    }
-    if blocks_have_page_field(slot_blocks(&slice[0], is_header)) {
-        return normalize_static_denominator_after_page_field(slice, total_doc_pages, is_header);
+        return None;
     }
 
     let per_page_texts: Vec<Vec<String>> = slice
@@ -95,46 +195,314 @@ fn try_normalize_slot_counter(
 
     let leaf_count = per_page_texts[0].len();
     if leaf_count == 0 || per_page_texts.iter().any(|t| t.len() != leaf_count) {
-        return false;
+        return None;
     }
 
-    let mut matched: Vec<(usize, DynamicCounterPattern)> = Vec::new();
+    let mut candidates: Vec<(usize, DynamicCounterPattern, usize)> = Vec::new();
     for leaf_idx in 0..leaf_count {
-        let col: Vec<&str> = per_page_texts
-            .iter()
-            .map(|t| t[leaf_idx].as_str())
-            .collect();
-        if col.iter().all(|&s| s == col[0]) {
+        let first_two = [
+            per_page_texts[0][leaf_idx].as_str(),
+            per_page_texts[1][leaf_idx].as_str(),
+        ];
+        if first_two[0] == first_two[1] {
             continue;
         }
-        if let Some(pat) =
-            parse_dynamic_counter_sequence(&col, start_page_idx, total_doc_pages, slice.len())
-        {
-            matched.push((leaf_idx, pat));
+        let Some(pat) =
+            parse_dynamic_counter_sequence(&first_two, start_page_idx, total_doc_pages, 2)
+        else {
+            continue;
+        };
+        if is_followed_by_changing_sibling_text(slice, is_header, leaf_idx, &pat) {
+            continue;
         }
+
+        let mut run_len = 2;
+        while run_len < slice.len() {
+            let Some(expected_val) = pat.start_val.checked_add(run_len as u64) else {
+                break;
+            };
+            let Some(expected_mid) = format_counter_val(expected_val, pat.numeral_system) else {
+                break;
+            };
+            let actual = per_page_texts[run_len][leaf_idx].as_str();
+            if actual.len() == pat.prefix.len() + expected_mid.len() + pat.suffix.len()
+                && actual.starts_with(&pat.prefix)
+                && actual.ends_with(&pat.suffix)
+                && &actual[pat.prefix.len()..actual.len() - pat.suffix.len()] == expected_mid
+            {
+                run_len += 1;
+            } else {
+                break;
+            }
+        }
+        candidates.push((leaf_idx, pat, run_len));
     }
 
-    if matched.is_empty() {
-        return false;
+    if candidates.is_empty() {
+        return None;
     }
+
+    let run_len = candidates.iter().map(|(_, _, len)| *len).min()?;
+    let matched: Vec<(usize, DynamicCounterPattern)> = candidates
+        .into_iter()
+        .map(|(leaf_idx, mut pat, _)| {
+            pat.denominator = if pat.numeral_system == CounterNumeralSystem::Arabic {
+                parse_denominator_in_suffix(&pat.suffix, total_doc_pages, run_len)
+            } else {
+                None
+            };
+            (leaf_idx, pat)
+        })
+        .collect();
 
     let start_val = matched[0].1.start_val;
-    for setup in slice.iter_mut() {
+    let numeral_system = matched[0].1.numeral_system;
+    let sub = &mut slice[..run_len];
+
+    for setup in sub.iter_mut() {
         let mut cursor = 0usize;
         rewrite_blocks_counter_leaves(slot_blocks_mut(setup, is_header), &matched, &mut cursor);
     }
 
-    // Also normalize any static total-pages denominator split across 1..N subsequent `Text` runs
-    // immediately following the newly inserted `Field(Page)` (e.g. `"1"` + `" "` + `"/"` + `" "` + `"37"`).
-    let _ = normalize_static_denominator_after_page_field(slice, total_doc_pages, is_header);
-
-    reconcile_counter_table_col_widths(slice, is_header);
-
-    if start_val != (start_page_idx + 1) as u64 && slice[0].page_number_start.is_none() {
-        slice[0].page_number_start = Some(start_val);
+    if numeral_system == CounterNumeralSystem::Arabic {
+        // Also normalize any static total-pages denominator split across 1..N subsequent `Text` runs
+        // immediately following the newly inserted `Field(Page)` (e.g. `"1"` + `" "` + `"/"` + `" "` + `"37"`).
+        let _ = normalize_static_denominator_after_page_field(sub, total_doc_pages, is_header);
     }
 
-    true
+    reconcile_counter_table_col_widths(sub, is_header);
+
+    if let Some(roman_fmt) = match numeral_system {
+        CounterNumeralSystem::Arabic => None,
+        CounterNumeralSystem::UpperRoman => Some(PageNumberFormatIr::UpperRoman),
+        CounterNumeralSystem::LowerRoman => Some(PageNumberFormatIr::LowerRoman),
+    } {
+        for setup in sub.iter_mut() {
+            if setup.page_number_format.is_none() {
+                setup.page_number_format = Some(roman_fmt);
+            }
+        }
+    }
+
+    let cur_format = sub[0].page_number_format;
+    let format_changed = start_page_idx > 0 && cur_format != prev_format;
+    if (start_val != expected_logical_page_num || (format_changed && start_val == 1))
+        && sub[0].page_number_start.is_none()
+    {
+        sub[0].page_number_start = Some(start_val);
+    }
+
+    Some(run_len)
+}
+
+fn is_followed_by_changing_sibling_text(
+    slice: &[PageSetupIr],
+    is_header: bool,
+    leaf_idx: usize,
+    pat: &DynamicCounterPattern,
+) -> bool {
+    if !pat.prefix.is_empty() || !pat.suffix.trim().is_empty() {
+        return false;
+    }
+    let next0 = next_sibling_text_after_leaf(slot_blocks(&slice[0], is_header), leaf_idx);
+    let next1 = next_sibling_text_after_leaf(slot_blocks(&slice[1], is_header), leaf_idx);
+    matches!((next0, next1), (Some(a), Some(b)) if a != b)
+}
+
+fn next_sibling_text_after_leaf(blocks: &[BlockNode], target_leaf_idx: usize) -> Option<String> {
+    let mut cursor = 0usize;
+    next_sibling_text_in_blocks(blocks, target_leaf_idx, &mut cursor)
+}
+
+fn next_sibling_text_in_blocks(
+    blocks: &[BlockNode],
+    target_leaf_idx: usize,
+    cursor: &mut usize,
+) -> Option<String> {
+    for b in blocks {
+        match b {
+            BlockNode::Paragraph { content, .. }
+            | BlockNode::Heading { content, .. }
+            | BlockNode::Title { content, .. } => {
+                if let Some(res) =
+                    next_sibling_text_in_inlines(content, target_leaf_idx, cursor)
+                {
+                    return Some(res);
+                }
+                if *cursor > target_leaf_idx {
+                    return None;
+                }
+            }
+            BlockNode::Table(t) => {
+                for r in &t.rows {
+                    for c in &r.cells {
+                        if let Some(res) =
+                            next_sibling_text_in_blocks(&c.blocks, target_leaf_idx, cursor)
+                        {
+                            return Some(res);
+                        }
+                    }
+                }
+            }
+            BlockNode::Container(c) => {
+                if let Some(res) = next_sibling_text_in_blocks(&c.body, target_leaf_idx, cursor) {
+                    return Some(res);
+                }
+            }
+            BlockNode::ShapeBlock(s) => {
+                if let Some(res) = next_sibling_text_in_blocks(&s.body, target_leaf_idx, cursor) {
+                    return Some(res);
+                }
+            }
+            BlockNode::Quote { body, .. }
+            | BlockNode::Figure { body, .. }
+            | BlockNode::Columns { body, .. } => {
+                if let Some(res) = next_sibling_text_in_blocks(body, target_leaf_idx, cursor) {
+                    return Some(res);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn next_sibling_text_in_inlines(
+    inlines: &[InlineNode],
+    target_leaf_idx: usize,
+    cursor: &mut usize,
+) -> Option<String> {
+    for (idx, inl) in inlines.iter().enumerate() {
+        match inl {
+            InlineNode::Text(_) => {
+                let leaf = *cursor;
+                *cursor += 1;
+                if leaf == target_leaf_idx {
+                    if let Some(InlineNode::Text(next)) = inlines.get(idx + 1) {
+                        return Some(next.text.clone());
+                    }
+                    return None;
+                }
+            }
+            InlineNode::Link { content, .. }
+            | InlineNode::Ref { content, .. }
+            | InlineNode::Citation { content, .. }
+            | InlineNode::Field { content, .. } => {
+                if let Some(res) =
+                    next_sibling_text_in_inlines(content, target_leaf_idx, cursor)
+                {
+                    return Some(res);
+                }
+                if *cursor > target_leaf_idx {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn is_numeral_byte(b: u8, system: CounterNumeralSystem) -> bool {
+    match system {
+        CounterNumeralSystem::Arabic => b.is_ascii_digit(),
+        CounterNumeralSystem::UpperRoman => {
+            matches!(b, b'I' | b'V' | b'X' | b'L' | b'C' | b'D' | b'M')
+        }
+        CounterNumeralSystem::LowerRoman => {
+            matches!(b, b'i' | b'v' | b'x' | b'l' | b'c' | b'd' | b'm')
+        }
+    }
+}
+
+fn roman_char_val(b: u8, uppercase: bool) -> Option<u64> {
+    match (b, uppercase) {
+        (b'I', true) | (b'i', false) => Some(1),
+        (b'V', true) | (b'v', false) => Some(5),
+        (b'X', true) | (b'x', false) => Some(10),
+        (b'L', true) | (b'l', false) => Some(50),
+        (b'C', true) | (b'c', false) => Some(100),
+        (b'D', true) | (b'd', false) => Some(500),
+        (b'M', true) | (b'm', false) => Some(1000),
+        _ => None,
+    }
+}
+
+fn format_roman(mut val: u64, uppercase: bool) -> Option<String> {
+    if val == 0 || val > 3999 {
+        return None;
+    }
+    const TABLE: &[(u64, &str, &str)] = &[
+        (1000, "M", "m"),
+        (900, "CM", "cm"),
+        (500, "D", "d"),
+        (400, "CD", "cd"),
+        (100, "C", "c"),
+        (90, "XC", "xc"),
+        (50, "L", "l"),
+        (40, "XL", "xl"),
+        (10, "X", "x"),
+        (9, "IX", "ix"),
+        (5, "V", "v"),
+        (4, "IV", "iv"),
+        (1, "I", "i"),
+    ];
+    let mut out = String::new();
+    for &(n, up, lo) in TABLE {
+        while val >= n {
+            out.push_str(if uppercase { up } else { lo });
+            val -= n;
+        }
+    }
+    Some(out)
+}
+
+fn parse_roman(s: &str, uppercase: bool) -> Option<u64> {
+    if s.is_empty() {
+        return None;
+    }
+    let bytes = s.as_bytes();
+    let mut total = 0u64;
+    let mut i = 0;
+    while i < bytes.len() {
+        let cur = roman_char_val(bytes[i], uppercase)?;
+        if i + 1 < bytes.len() {
+            let next = roman_char_val(bytes[i + 1], uppercase)?;
+            if cur < next {
+                total = total.checked_add(next - cur)?;
+                i += 2;
+                continue;
+            }
+        }
+        total = total.checked_add(cur)?;
+        i += 1;
+    }
+    if format_roman(total, uppercase).as_deref() == Some(s) {
+        Some(total)
+    } else {
+        None
+    }
+}
+
+fn parse_counter_val(s: &str, system: CounterNumeralSystem) -> Option<u64> {
+    match system {
+        CounterNumeralSystem::Arabic => {
+            if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            s.parse().ok()
+        }
+        CounterNumeralSystem::UpperRoman => parse_roman(s, true),
+        CounterNumeralSystem::LowerRoman => parse_roman(s, false),
+    }
+}
+
+fn format_counter_val(val: u64, system: CounterNumeralSystem) -> Option<String> {
+    match system {
+        CounterNumeralSystem::Arabic => Some(val.to_string()),
+        CounterNumeralSystem::UpperRoman => format_roman(val, true),
+        CounterNumeralSystem::LowerRoman => format_roman(val, false),
+    }
 }
 
 fn parse_dynamic_counter_sequence(
@@ -146,8 +514,36 @@ fn parse_dynamic_counter_sequence(
     if texts.len() < 2 {
         return None;
     }
+    for system in [
+        CounterNumeralSystem::Arabic,
+        CounterNumeralSystem::UpperRoman,
+        CounterNumeralSystem::LowerRoman,
+    ] {
+        if let Some(pat) = parse_dynamic_counter_with_system(
+            texts,
+            start_page_idx,
+            total_doc_pages,
+            run_len,
+            system,
+        ) {
+            return Some(pat);
+        }
+    }
+    None
+}
 
-    // 1. Longest common prefix (never splitting UTF-8 codepoints or ASCII digits).
+fn parse_dynamic_counter_with_system(
+    texts: &[&str],
+    start_page_idx: usize,
+    total_doc_pages: usize,
+    run_len: usize,
+    system: CounterNumeralSystem,
+) -> Option<DynamicCounterPattern> {
+    if texts.len() < 2 {
+        return None;
+    }
+
+    // 1. Longest common prefix (never splitting UTF-8 codepoints or counter numeral digits).
     let first = texts[0];
     let mut prefix_len = first.len();
     for &t in &texts[1..] {
@@ -161,7 +557,7 @@ fn parse_dynamic_counter_sequence(
     while prefix_len > 0 && !first.is_char_boundary(prefix_len) {
         prefix_len -= 1;
     }
-    while prefix_len > 0 && first.as_bytes()[prefix_len - 1].is_ascii_digit() {
+    while prefix_len > 0 && is_numeral_byte(first.as_bytes()[prefix_len - 1], system) {
         prefix_len -= 1;
     }
 
@@ -182,25 +578,23 @@ fn parse_dynamic_counter_sequence(
     while suffix_start < rem0.len() && !rem0.is_char_boundary(suffix_start) {
         suffix_start += 1;
     }
-    while suffix_start < rem0.len() && rem0.as_bytes()[suffix_start].is_ascii_digit() {
+    while suffix_start < rem0.len() && is_numeral_byte(rem0.as_bytes()[suffix_start], system) {
         suffix_start += 1;
     }
     suffix_len = rem0.len() - suffix_start;
 
-    // 3. Verify that every middle slice is an integer incrementing by +1 per page.
+    // 3. Verify that every middle slice is a canonical counter incrementing by +1 per page.
     let mut start_val: Option<u64> = None;
     for (idx, &t) in texts.iter().enumerate() {
         if t.len() < prefix_len + suffix_len {
             return None;
         }
         let mid = &t[prefix_len..t.len() - suffix_len];
-        if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
-            return None;
-        }
-        let val: u64 = mid.parse().ok()?;
+        let val = parse_counter_val(mid, system)?;
         match start_val {
             None => {
-                // Guard against unrelated incrementing numbers (e.g. years like 2024, 2025).
+                // Guard against unrelated incrementing numbers (e.g. years like 2024, 2025)
+                // and Roman-like words (e.g. "I", "M", "MIX").
                 if val == 0 || val > (start_page_idx as u64).saturating_add(2) {
                     return None;
                 }
@@ -217,11 +611,16 @@ fn parse_dynamic_counter_sequence(
     let start_val = start_val?;
     let prefix = first[..prefix_len].to_string();
     let suffix = rem0[suffix_start..].to_string();
-    let denominator = parse_denominator_in_suffix(&suffix, total_doc_pages, run_len);
+    let denominator = if system == CounterNumeralSystem::Arabic {
+        parse_denominator_in_suffix(&suffix, total_doc_pages, run_len)
+    } else {
+        None
+    };
 
     Some(DynamicCounterPattern {
         prefix,
         start_val,
+        numeral_system: system,
         denominator,
         suffix,
     })
@@ -620,11 +1019,18 @@ fn push_dynamic_counter_nodes(
         r.text = pat.prefix.clone();
         out.push(InlineNode::Text(r));
     }
+    let mid_end = template.text.len().saturating_sub(pat.suffix.len());
+    let mid_start = pat.prefix.len().min(mid_end);
+    let orig_mid = &template.text[mid_start..mid_end];
     let mut page_run = template.clone();
-    page_run.text = pat.start_val.to_string();
+    page_run.text = orig_mid.to_string();
+    let format = match pat.numeral_system {
+        CounterNumeralSystem::Arabic => Some("Arabic".into()),
+        CounterNumeralSystem::UpperRoman | CounterNumeralSystem::LowerRoman => None,
+    };
     out.push(InlineNode::Field {
         kind: FieldKindIr::Page,
-        format: Some("Arabic".into()),
+        format,
         content: vec![InlineNode::Text(page_run)],
     });
     if let Some((mid_sep, denom, field_kind, tail_suffix)) = &pat.denominator {
@@ -732,6 +1138,163 @@ fn reconcile_counter_table_col_widths(slice: &mut [PageSetupIr], is_header: bool
                     t.cols = cols.clone();
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ir::{NodeId, ParagraphStyleIr};
+
+    fn setup_with_footer(text: Option<&str>) -> PageSetupIr {
+        let mut ps = PageSetupIr::default();
+        if let Some(t) = text {
+            ps.footer = vec![BlockNode::Paragraph {
+                id: NodeId::UNSET,
+                content: vec![InlineNode::Text(TextRunIr {
+                    text: t.to_string(),
+                    ..Default::default()
+                })],
+                style: ParagraphStyleIr::default(),
+                bookmark: None,
+            }];
+        }
+        ps
+    }
+
+    fn footer_fields(setup: &PageSetupIr) -> Vec<(FieldKindIr, Option<String>, String)> {
+        let mut out = Vec::new();
+        for blk in &setup.footer {
+            if let BlockNode::Paragraph { content, .. } = blk {
+                for inl in content {
+                    if let InlineNode::Field {
+                        kind,
+                        format,
+                        content,
+                    } = inl
+                    {
+                        let txt = content
+                            .iter()
+                            .filter_map(|c| match c {
+                                InlineNode::Text(r) => Some(r.text.as_str()),
+                                _ => None,
+                            })
+                            .collect::<String>();
+                        out.push((kind.clone(), format.clone(), txt));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn parse_roman_strict_round_trip_and_guards() {
+        assert_eq!(parse_roman("I", true), Some(1));
+        assert_eq!(parse_roman("IV", true), Some(4));
+        assert_eq!(parse_roman("XIII", true), Some(13));
+        assert_eq!(parse_roman("CMXLIV", true), Some(944));
+        assert_eq!(parse_roman("i", false), Some(1));
+        assert_eq!(parse_roman("xiii", false), Some(13));
+
+        // Non-canonical or mixed-case forms are rejected.
+        assert_eq!(parse_roman("", true), None);
+        assert_eq!(parse_roman("IIII", true), None);
+        assert_eq!(parse_roman("IIX", true), None);
+        assert_eq!(parse_roman("IC", true), None);
+        assert_eq!(parse_roman("VX", true), None);
+        assert_eq!(parse_roman("iV", true), None);
+        assert_eq!(parse_roman("I", false), None);
+
+        // Ordinary Roman-like words ("M", "MIX") never false-match at small page indices.
+        assert!(parse_dynamic_counter_sequence(&["M", "MI"], 0, 10, 2).is_none());
+        assert!(parse_dynamic_counter_sequence(&["MIX", "MX"], 0, 10, 2).is_none());
+    }
+
+    #[test]
+    fn upper_roman_and_arabic_restart_partitions_cleanly() {
+        let mut setups = Vec::new();
+        // Page 0: blank cover
+        setups.push(setup_with_footer(None));
+        // Pages 1..=13: UpperRoman I..XIII
+        let romans = [
+            "I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII",
+        ];
+        for r in romans {
+            setups.push(setup_with_footer(Some(r)));
+        }
+        // Pages 14..=23: Arabic 1..10
+        for n in 1..=10 {
+            setups.push(setup_with_footer(Some(&n.to_string())));
+        }
+
+        normalize_dynamic_page_counters(&mut setups);
+
+        assert_eq!(setups[0].page_number_format, None);
+        assert_eq!(setups[0].page_number_start, None);
+
+        // Frontmatter I..XIII
+        assert_eq!(setups[1].page_number_start, Some(1));
+        for (idx, r) in romans.iter().enumerate() {
+            let p = 1 + idx;
+            assert_eq!(setups[p].page_number_format, Some(PageNumberFormatIr::UpperRoman));
+            assert_eq!(
+                footer_fields(&setups[p]),
+                vec![(FieldKindIr::Page, None, (*r).to_string())]
+            );
+        }
+
+        // Body 1..10
+        assert_eq!(setups[14].page_number_start, Some(1));
+        for n in 1..=10 {
+            let p = 13 + n;
+            assert_eq!(setups[p].page_number_format, None);
+            assert_eq!(
+                footer_fields(&setups[p]),
+                vec![(FieldKindIr::Page, Some("Arabic".into()), n.to_string())]
+            );
+        }
+    }
+
+    #[test]
+    fn lower_roman_prefix_suffix_and_arabic_section_pages() {
+        let mut setups = vec![
+            setup_with_footer(Some("(i)")),
+            setup_with_footer(Some("(ii)")),
+            setup_with_footer(Some("(iii)")),
+            setup_with_footer(Some("(iv)")),
+            setup_with_footer(Some("1 / 5")),
+            setup_with_footer(Some("2 / 5")),
+            setup_with_footer(Some("3 / 5")),
+            setup_with_footer(Some("4 / 5")),
+            setup_with_footer(Some("5 / 5")),
+        ];
+
+        normalize_dynamic_page_counters(&mut setups);
+
+        assert_eq!(setups[0].page_number_start, None);
+        for (p, r) in ["i", "ii", "iii", "iv"].iter().enumerate() {
+            assert_eq!(setups[p].page_number_format, Some(PageNumberFormatIr::LowerRoman));
+            assert_eq!(
+                footer_fields(&setups[p]),
+                vec![(FieldKindIr::Page, None, (*r).to_string())]
+            );
+        }
+        assert_eq!(setups[4].page_number_start, Some(1));
+        for n in 1..=5 {
+            let p = 3 + n;
+            assert_eq!(
+                footer_fields(&setups[p]),
+                vec![
+                    (FieldKindIr::Page, Some("Arabic".into()), n.to_string()),
+                    (
+                        FieldKindIr::SectionPages,
+                        Some("Arabic".into()),
+                        "5".to_string()
+                    ),
+                ]
+            );
         }
     }
 }

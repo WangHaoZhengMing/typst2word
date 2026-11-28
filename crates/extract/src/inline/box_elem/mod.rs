@@ -200,8 +200,11 @@ impl<'a> ExtractorContext<'a> {
                 // Guard `container_inset_pt` so inner paragraphs do not treat the box's own
                 // horizontal `inset` as an extra `left_indent_pt`.
                 let mut body_blocks = self.with_scope(|ctx| {
-                    ctx.scope.container_inset_pt += props.inset.left + props.inset.right + 3.0;
+                    let box_pad_x = props.inset.left + props.inset.right + 3.0;
+                    ctx.scope.container_inset_pt += box_pad_x;
                     ctx.scope.active_group_bounds_pt = Some((0.0, props.width_pt));
+                    ctx.scope.active_avail_width_pt =
+                        Some((props.width_pt - box_pad_x).max(20.0));
                     ctx.scope.group_origin_offset += content_offset;
                     ctx.layout.parent_node_stack.push(id);
                     let blocks =
@@ -232,6 +235,7 @@ impl<'a> ExtractorContext<'a> {
                         body: body_blocks,
                         align: HAlignIr::Left,
                         placed_offset_pt: None,
+                        placed_page_relative: false,
                         baseline_shift_pt: props.shape_baseline_shift_pt,
                     }));
                     *last_y = Some(pos.y.to_pt());

@@ -238,11 +238,11 @@ define_known_fonts! {
             => CjkUiSans { hhea_ratio: 1.059, m_ink: 0.800, workaround: ShapingWorkaround::None },
         "simsun" | "nsimsun" | "宋体" | "mingliu" | "pmingliu" | "ms mincho" | "batang"
             => LegacyCjkSerif { hhea_ratio: 1.000, m_ink: 0.850 },
+        "楷体" | "仿宋" | "kaiti" | "fangsong"
+            => LegacyCjkSerif { hhea_ratio: 1.000, m_ink: 0.695 },
         "songti sc" | "songti tc" | "songti" | "stsong" | "kaiti sc" | "kaiti tc" | "stkaiti" | "stfangsong"
             | "baoli sc" | "libian sc" | "wawati sc" | "weibei sc" | "xingkai sc" | "yuanti sc"
             => AppleCjkQuirk { hhea_ratio: 1.400, m_ink: 0.695, workaround: ShapingWorkaround::ForceCjkScriptBinding },
-        "楷体" | "仿宋" | "kaiti" | "fangsong"
-            => AppleCjkQuirk { hhea_ratio: 1.400, m_ink: 0.695, workaround: ShapingWorkaround::None },
         "courier new" | "courier" | "dejavu sans mono"
             => Monospace { m_win: 1.1328, m_ink: 0.5713 },
         "sf mono" | "menlo" | "consolas"
@@ -525,6 +525,15 @@ impl WordLineBox {
                 276
             }
             _ => {
+                let glyph_span_ratio = font_face.map_or(1.0, |f| f.hhea_span_ratio());
+                let min_safe_w = if word_ratio <= 1.50 {
+                    // Never compress standard 1.15x Western or 1.30x-1.38x Windows CJK fonts
+                    // (e.g. KaiTi, SimHei, SimSun) below 1.0x single-line spacing, which slices tall glyphs.
+                    240
+                } else {
+                    ((240.0 * glyph_span_ratio * 1.08 / word_ratio).ceil() as i64).clamp(185, 240)
+                };
+
                 // Priority 1: Exact uniform baseline-to-baseline step measured from Typst's frame
                 // (`uniform_baseline_step_pt`, e.g. `16.61pt` for 11pt `PingFang SC` + `0.65em`).
                 // When `has_inline_eq` is true, inline math scripts (`x^2`, `x_i^2`) already expand
@@ -538,7 +547,12 @@ impl WordLineBox {
                     } else {
                         step_pt
                     };
-                    ((240.0 * eff_step_pt / (s * word_ratio)).round() as i64).clamp(120, 720)
+                    let raw_w = (240.0 * eff_step_pt / (s * word_ratio)).round() as i64;
+                    if para_lines.is_some_and(|p| p.line_count <= 1) {
+                        raw_w.clamp(min_safe_w, 720)
+                    } else {
+                        raw_w.clamp(120, 720)
+                    }
                 } else if let Some(ls_pt) = leading_pt
                     && ls_pt <= 3.5
                 {
@@ -551,15 +565,18 @@ impl WordLineBox {
                     } else {
                         base
                     };
-                    (scaled.round() as i64).clamp(120, 720)
+                    let lower = if word_ratio <= 1.50 { min_safe_w } else { 120 };
+                    (scaled.round() as i64).clamp(lower, 720)
                 } else {
                     // Priority 2: Exact OpenType + Typst `top-edge: "cap-height"` model:
                     // `target_step_pt = S * cap_ratio + leading_pt` (default `0.65em` when `None`).
-                    // Never clamp below `240` — CJK fonts with `word_ratio = 1.820` (`PingFang SC`,
-                    // `Songti SC`) require `w:line = 199` / `177` (`< 240`) to match Typst's `16.61pt`!
+                    // Never clamp to `240` unconditionally (`PingFang SC` / `Songti SC` need
+                    // `199` / `177` to match `16.61pt`), while `min_safe_w` protects non-1.82x
+                    // fonts from sub-1.0x slicing.
                     let ls_pt = leading_pt.unwrap_or(0.65 * s);
                     let target_step_pt = s * cap_ratio + ls_pt;
-                    ((240.0 * target_step_pt / (s * word_ratio)).round() as i64).clamp(120, 720)
+                    ((240.0 * target_step_pt / (s * word_ratio)).round() as i64)
+                        .clamp(min_safe_w, 720)
                 }
             }
         };

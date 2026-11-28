@@ -3,8 +3,11 @@
 
 use typst::foundations::{NativeElement as _, Smart, StyleChain, StyledElem, Styles};
 use typst::introspection::Tag;
-use typst::layout::{AlignElem, BlockElem, Dir, Frame, FrameItem, PadElem, PageElem, Point};
-use typst::model::Numbering;
+use typst::layout::{
+    AlignElem, BlockElem, Dir, Frame, FrameItem, GridCell, GridElem, PadElem, PageElem,
+    PlaceElem, Point,
+};
+use typst::model::{Numbering, TableCell, TableElem};
 use typst::pdf::ArtifactKind;
 use typst::text::TextElem;
 
@@ -301,6 +304,35 @@ impl<'a> ExtractorContext<'a> {
         if visible_roots.is_empty() {
             return VAlignIr::Top;
         }
+        let all_placed_roots = visible_roots.iter().all(|n| {
+            let mut cur = n;
+            loop {
+                match cur {
+                    TreeNode::Element { elem, children, .. } => {
+                        if elem.is::<PlaceElem>() {
+                            return true;
+                        }
+                        if (elem.is::<BlockElem>()
+                            || elem.is::<AlignElem>()
+                            || elem.is::<PadElem>()
+                            || elem.elem().name() == "context")
+                            && children.len() == 1
+                        {
+                            cur = &children[0];
+                            continue;
+                        }
+                        return false;
+                    }
+                    TreeNode::Group { children, .. } if children.len() == 1 => {
+                        cur = &children[0];
+                    }
+                    _ => return false,
+                }
+            }
+        });
+        if all_placed_roots {
+            return VAlignIr::Top;
+        }
         if visible_roots.len() == 1 {
             let mut cur = &visible_roots[0];
             loop {
@@ -381,7 +413,14 @@ impl<'a> ExtractorContext<'a> {
                     children,
                     ..
                 } => {
-                    if Self::is_page_furniture_elem(elem) || elem.is::<typst::layout::HideElem>() {
+                    if Self::is_page_furniture_elem(elem)
+                        || elem.is::<typst::layout::HideElem>()
+                        || elem.is::<PlaceElem>()
+                        || elem.is::<TableElem>()
+                        || elem.is::<GridElem>()
+                        || elem.is::<TableCell>()
+                        || elem.is::<GridCell>()
+                    {
                         continue;
                     }
                     let ch = self.scoped_style_chain(Some(*loc));

@@ -280,6 +280,7 @@ impl<'a> ExtractorContext<'a> {
                     body,
                     align: inherited_align,
                     placed_offset_pt: None,
+                    placed_page_relative: false,
                     baseline_shift_pt: None,
                 });
             }
@@ -455,6 +456,7 @@ impl<'a> ExtractorContext<'a> {
             body: body_blocks,
             align: inherited_align,
             placed_offset_pt: None,
+            placed_page_relative: false,
             baseline_shift_pt: None,
         })
     }

@@ -16,7 +16,7 @@ use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{HAlignIr, SemanticRoleIr, TableIr, TableKindIr, TableRowIr};
 
-pub(super) type CellNodeMap = HashMap<(usize, usize), (Content, Vec<TreeNode>, Size)>;
+pub(super) type CellNodeMap = HashMap<(usize, usize), (Content, Location, Vec<TreeNode>, Size)>;
 
 impl<'a> ExtractorContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -130,14 +130,8 @@ impl<'a> ExtractorContext<'a> {
         } else {
             untagged_pad_offset_pt
         };
-        let base_avail_w = if self.scope.container_inset_pt <= 0.1
-            && let Some((l, r)) = self.scope.active_group_bounds_pt
-        {
-            (r - l).max(40.0)
-        } else {
-            self.current_column_width_pt() - self.scope.container_inset_pt
-        };
-        let content_avail_w = (base_avail_w - left_indent_pt.max(0.0)).max(120.0);
+        let base_avail_w = self.current_available_width_pt();
+        let content_avail_w = (base_avail_w - left_indent_pt.max(0.0)).max(base_avail_w.min(36.0));
         let single_outer_group_w = match children {
             [TreeNode::Group { group, .. }] => group.frame.size().x.to_pt(),
             _ => 0.0,
@@ -147,7 +141,13 @@ impl<'a> ExtractorContext<'a> {
         } else {
             0.0
         };
-        let avail_w_pt = if single_outer_group_w > 40.0 {
+        let avail_w_pt = if self.scope.container_inset_pt > 0.1 {
+            if single_outer_group_w > 20.0 {
+                single_outer_group_w.min(content_avail_w)
+            } else {
+                content_avail_w
+            }
+        } else if single_outer_group_w > 40.0 {
             single_outer_group_w
         } else if laid_out_span_w > content_avail_w + 1.0 {
             laid_out_span_w
@@ -165,6 +165,7 @@ impl<'a> ExtractorContext<'a> {
         let mut dims = self.resolve_table_dimensions(
             grid,
             &cell_nodes_map,
+            loc_opt,
             is_semantic_table,
             avail_w_pt,
             base_font_pt,
@@ -243,9 +244,11 @@ impl<'a> ExtractorContext<'a> {
             let mut row_cells = self.extract_table_row_cells(
                 grid,
                 &cell_nodes_map,
+                loc_opt,
                 &dims.cols,
                 table_left_x,
                 avail_w_pt,
+                base_font_pt,
                 y,
                 num_cols,
                 num_rows,
@@ -269,7 +272,101 @@ impl<'a> ExtractorContext<'a> {
                 cells: row_cells,
             });
         }
+        let mut kept_orig_ys = kept_rows.clone();
         dims.row_heights_pt = row_heights_pt;
+
+        // Prune collapsed zero-height empty rows (e.g. conditional `table.header` continuation
+        // rows like `context if here().page() > start { [续表] }` that lay out at `<= 0.5pt`
+        // height on page 1) while transferring their top/bottom borders to adjacent rows.
+        let mut r_idx = 0;
+        while r_idx < rows.len() && rows.len() > 1 {
+            let orig_y = kept_orig_ys[r_idx];
+            let explicit_h = dims.row_has_explicit_height[orig_y];
+            let mut any_cell_in_map = false;
+            let mut max_csize_y = 0.0_f64;
+            for x in 0..num_cols {
+                if let Some((_, _, _, csize)) = cell_nodes_map.get(&(x, orig_y)) {
+                    any_cell_in_map = true;
+                    max_csize_y = max_csize_y.max(csize.y.to_pt());
+                }
+            }
+            let all_cells_empty = rows[r_idx].cells.iter().all(|c| {
+                c.blocks.is_empty()
+                    && c.rowspan == 1
+                    && c.fill.is_none()
+                    && c.inset.top + c.inset.bottom <= 0.5
+            });
+            let covered_by_earlier_rowspan = (0..r_idx).any(|prev_idx| {
+                rows[prev_idx]
+                    .cells
+                    .iter()
+                    .any(|c| c.rowspan > 1 && prev_idx + c.rowspan > r_idx)
+            });
+
+            if !explicit_h
+                && any_cell_in_map
+                && max_csize_y <= 0.5
+                && all_cells_empty
+                && !covered_by_earlier_rowspan
+            {
+                let dropped = rows.remove(r_idx);
+                dims.row_heights_pt.remove(r_idx);
+                kept_orig_ys.remove(r_idx);
+
+                for c in &dropped.cells {
+                    let c_start = c.x;
+                    let c_end = c.x + c.colspan.max(1);
+                    if r_idx < rows.len() {
+                        let next_stroke = c
+                            .borders
+                            .bottom
+                            .as_ref()
+                            .or_else(|| (r_idx == 0).then_some(c.borders.top.as_ref()).flatten());
+                        if let Some(b) = next_stroke {
+                            for next_c in &mut rows[r_idx].cells {
+                                let n_start = next_c.x;
+                                let n_end = next_c.x + next_c.colspan.max(1);
+                                if c_start < n_end
+                                    && n_start < c_end
+                                    && next_c
+                                        .borders
+                                        .top
+                                        .as_ref()
+                                        .is_none_or(|e| e.thickness_pt < b.thickness_pt)
+                                {
+                                    next_c.borders.top = Some(b.clone());
+                                }
+                            }
+                        }
+                    }
+                    if r_idx > 0
+                        && let Some(ref t) = c.borders.top
+                    {
+                        for prev_c in &mut rows[r_idx - 1].cells {
+                            let p_start = prev_c.x;
+                            let p_end = prev_c.x + prev_c.colspan.max(1);
+                            if c_start < p_end
+                                && p_start < c_end
+                                && prev_c
+                                    .borders
+                                    .bottom
+                                    .as_ref()
+                                    .is_none_or(|e| e.thickness_pt < t.thickness_pt)
+                            {
+                                prev_c.borders.bottom = Some(t.clone());
+                            }
+                        }
+                    }
+                }
+            } else {
+                r_idx += 1;
+            }
+        }
+        for (new_y, row) in rows.iter_mut().enumerate() {
+            for cell in &mut row.cells {
+                cell.y = new_y;
+            }
+        }
         let header_rows = rows.iter().take_while(|r| r.is_header).count();
         let footer_rows = rows.iter().filter(|r| r.is_footer).count();
         self.layout.parent_node_stack.pop();
@@ -289,9 +386,9 @@ impl<'a> ExtractorContext<'a> {
                 });
                 if let Some(Sizing::Rel(rel)) = grid.cols.get(x * 2 + 1)
                 {
-                    let col_gutter_pt =
-                        (Self::resolve_length_pt(rel.abs, 11.0) + rel.rel.get() * avail_w_pt)
-                            .max(0.0);
+                    let col_gutter_pt = (Self::resolve_length_pt(rel.abs, base_font_pt)
+                        + rel.rel.get() * avail_w_pt)
+                        .max(0.0);
                     if col_has_bottom_border
                         && !next_col_has_bottom_border
                         && col_gutter_pt > 0.5
@@ -367,5 +464,309 @@ impl<'a> ExtractorContext<'a> {
             left_indent_pt: eff_left_indent_pt,
             summary,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn prunes_collapsed_zero_height_empty_row_and_transfers_hline() {
+        let src = r#"
+#set page(width: 400pt, height: 400pt)
+#let tbl_start = state("tbl_start", 1)
+#context tbl_start.update(here().page())
+#table(
+  columns: 2,
+  stroke: none,
+  table.header(
+    table.cell(colspan: 2, inset: 0pt, context if here().page() > tbl_start.get() { [续表] }),
+    table.hline(y: 1, stroke: 1.5pt),
+    [Col A], [Col B],
+  ),
+  [Val 1], [Val 2],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected table");
+        assert_eq!(tbl.rows.len(), 2, "collapsed empty row 0 must be pruned");
+        assert_eq!(tbl.header_rows, 1);
+        assert_eq!(tbl.rows[0].cells[0].y, 0);
+        assert_eq!(tbl.rows[1].cells[0].y, 1);
+        let top_border = tbl.rows[0].cells[0]
+            .borders
+            .top
+            .as_ref()
+            .expect("transferred 1.5pt top border");
+        assert!(
+            (top_border.thickness_pt - 1.5).abs() < 0.05,
+            "expected 1.5pt top border, got {}",
+            top_border.thickness_pt
+        );
+    }
+
+    #[test]
+    fn cross_page_figure_table_merges_trailing_rows_into_single_table() {
+        let src = r#"
+#set page(width: 300pt, height: 140pt, margin: 20pt)
+#show figure: set block(breakable: true)
+Spacer line 1
+
+Spacer line 2
+
+#figure(
+  table(
+    columns: 1,
+    stroke: (top: 0.75pt, bottom: 0.75pt, x: none, y: none),
+    [Input: A],
+    [Output: x],
+    [Step 1 \ Step 2 \ Step 3 \ Step 4],
+  ),
+  caption: [Algo],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let fig_body = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Figure { body, .. } => Some(body),
+                _ => None,
+            })
+            .expect("expected Figure block");
+        assert_eq!(
+            fig_body.len(),
+            1,
+            "split figure table must stay a single Table without stray rules or paragraphs: {:?}",
+            fig_body
+        );
+        let BlockNode::Table(tbl) = &fig_body[0] else {
+            panic!("expected Table inside Figure body, got {:?}", fig_body[0]);
+        };
+        assert_eq!(tbl.rows.len(), 3, "expected all 3 rows merged into one table");
+    }
+
+    #[test]
+    fn nested_tables_inside_two_column_grid_stay_within_cell_width() {
+        let src = r#"
+#set page(width: 595.28pt, height: 841.89pt, margin: 70.87pt)
+#set text(size: 12pt)
+#grid(
+  columns: (1fr, 1fr),
+  gutter: 1.5em,
+  figure(
+    table(
+      columns: (1fr, 1fr),
+      stroke: (top: 0.75pt, bottom: 0.75pt, x: none, y: none),
+      [Param], [Value],
+      [LR], [0.01],
+    ),
+    caption: [Hyperparams],
+  ),
+  table(
+    columns: (1fr,),
+    stroke: (top: 0.75pt, bottom: 0.75pt, x: none, y: none),
+    [Input: Array A],
+    [Output: Result],
+  ),
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let outer = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected outer grid table");
+        assert_eq!(outer.cols.len(), 2);
+        let col0_inner_w =
+            outer.cols[0].width_pt() - outer.rows[0].cells[0].inset.left - outer.rows[0].cells[0].inset.right;
+        let col1_inner_w =
+            outer.cols[1].width_pt() - outer.rows[0].cells[1].inset.left - outer.rows[0].cells[1].inset.right;
+
+        let nested0 = outer.rows[0].cells[0]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Figure { body, .. } => body.iter().find_map(|fb| match fb {
+                    BlockNode::Table(t) => Some(t),
+                    _ => None,
+                }),
+                _ => None,
+            })
+            .expect("expected nested table inside Figure in cell 0");
+        let nested1 = outer.rows[0].cells[1]
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected nested table in cell 1");
+
+        let w0 = nested0.total_width_pt();
+        let w1 = nested1.total_width_pt();
+        assert!(
+            w0 <= col0_inner_w + 1.0 && (180.0..=230.0).contains(&w0),
+            "nested 2-col table width {w0} must fit inside col 0 inner width {col0_inner_w}"
+        );
+        assert!(
+            w1 <= col1_inner_w + 1.0 && (180.0..=230.0).contains(&w1),
+            "nested 1-col table width {w1} must fit inside col 1 inner width {col1_inner_w}"
+        );
+        assert!(
+            (outer.rows[0].cells[0].inset.right - 18.0).abs() < 0.2,
+            "1.5em gutter at 12pt should be 18.0pt, got {}",
+            outer.rows[0].cells[0].inset.right
+        );
+    }
+
+    #[test]
+    fn semantic_table_cells_inherit_stylechain_alignment_and_cell_em_row_height() {
+        let src = r#"
+#set page(width: 400pt, height: 400pt)
+#set text(size: 12pt)
+#align(center)[
+  #show table: set text(size: 10.5pt)
+  #table(
+    columns: 2,
+    rows: (auto, 1.8em),
+    align: horizon,
+    [H1], [H2],
+    [A], [B],
+  )
+]
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected table");
+        assert_eq!(tbl.rows.len(), 2);
+        assert_eq!(tbl.rows[1].cells[0].halign, ir::HAlignIr::Center);
+        assert_eq!(tbl.rows[1].cells[0].valign, ir::VAlignIr::Center);
+        let row1_h = tbl.rows[1].height_pt.expect("row 1 should keep explicit height");
+        assert!(
+            (row1_h - 18.9).abs() < 0.3,
+            "1.8em at 10.5pt table font must resolve to ~18.9pt, got {row1_h}"
+        );
+    }
+
+    #[test]
+    fn table_cell_styles_do_not_leak_or_lag_across_cells() {
+        let src = r#"
+#set page(width: 400pt, height: 400pt)
+#align(center)[
+  #table(
+    columns: 2,
+    align: horizon,
+    table.header(
+      table.cell(colspan: 2, align: right, inset: 0pt, []),
+      [H0], [H1],
+    ),
+    [A0], [A1],
+  )
+]
+
+#table(
+  columns: 3,
+  align: (left, center, right),
+  [L], [C], [R],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tables: Vec<_> = doc
+            .blocks
+            .iter()
+            .filter_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tables.len(), 2);
+
+        let t0 = tables[0];
+        assert_eq!(t0.rows.len(), 2, "collapsed empty row 0 should be pruned");
+        assert_eq!(
+            t0.rows[0].cells[0].halign,
+            ir::HAlignIr::Center,
+            "col 0 in header must inherit Center, not leaked Right from collapsed colspan cell"
+        );
+        assert_eq!(t0.rows[1].cells[0].halign, ir::HAlignIr::Center);
+        assert_eq!(t0.rows[1].cells[0].valign, ir::VAlignIr::Center);
+
+        let t1 = tables[1];
+        assert_eq!(t1.rows[0].cells[0].halign, ir::HAlignIr::Left);
+        assert_eq!(t1.rows[0].cells[1].halign, ir::HAlignIr::Center);
+        assert_eq!(t1.rows[0].cells[2].halign, ir::HAlignIr::Right);
+    }
+
+    #[test]
+    fn centered_table_preserves_cell_center_alignment_in_wide_columns() {
+        let src = r#"
+#set page(paper: "a4", margin: 72pt)
+#table(
+  columns: 3,
+  align: center,
+  [Short], [Application Programming Interface Overview], [Desc],
+  [GFL], [GUST Font License], [Desc Two],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        for (r_idx, row) in tbl.rows.iter().enumerate() {
+            for (c_idx, cell) in row.cells.iter().enumerate() {
+                assert_eq!(
+                    cell.halign,
+                    ir::HAlignIr::Center,
+                    "row {r_idx} col {c_idx} cell halign must be Center"
+                );
+                for b in &cell.blocks {
+                    if let BlockNode::Paragraph { style, .. } = b {
+                        assert_eq!(
+                            style.align,
+                            ir::HAlignIr::Center,
+                            "row {r_idx} col {c_idx} paragraph align must stay Center"
+                        );
+                    }
+                }
+            }
+        }
     }
 }

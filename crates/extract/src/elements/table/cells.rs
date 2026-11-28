@@ -1,5 +1,6 @@
 //! Per-row / per-cell IR extraction and cell content unwrapping for tables and grids.
 
+use typst::introspection::Location;
 use typst::layout::Sizing;
 use typst::layout::grid::resolve::{CellGrid, Entry};
 use typst::visualize::Paint;
@@ -16,9 +17,11 @@ impl<'a> ExtractorContext<'a> {
         &mut self,
         grid: &CellGrid,
         cell_nodes_map: &CellNodeMap,
+        table_loc: Option<Location>,
         cols: &[TableColTrackIr],
         table_left_x: f64,
         avail_w_pt: f64,
+        base_font_pt: f64,
         y: usize,
         num_cols: usize,
         num_rows: usize,
@@ -31,7 +34,7 @@ impl<'a> ExtractorContext<'a> {
         let row_min_y = if !is_semantic_table && num_cols > 1 {
             (0..num_cols)
                 .filter_map(|cx| cell_nodes_map.get(&(cx, y)))
-                .filter_map(|(_, cnodes, _)| Self::first_figure_or_table_y(cnodes))
+                .filter_map(|(_, _, cnodes, _)| Self::first_figure_or_table_y(cnodes))
                 .fold(f64::INFINITY, f64::min)
         } else {
             f64::INFINITY
@@ -65,18 +68,26 @@ impl<'a> ExtractorContext<'a> {
                     );
 
                     let (inset, halign, valign, is_header_cell, cell_blocks) =
-                        if let Some((cell_elem, cnodes, _)) = cell_nodes_map.get(&(x, y)) {
-                            let (mut ins, ha, va, ih) =
-                                Self::extract_cell_props(cell_elem, is_header, is_semantic_table);
+                        if let Some((cell_elem, cell_loc, cnodes, _)) = cell_nodes_map.get(&(x, y))
+                        {
+                            let (mut ins, ha, va, ih) = self.extract_cell_props(
+                                cell_elem,
+                                *cell_loc,
+                                table_loc,
+                                is_header,
+                                is_semantic_table,
+                            );
                             let mut blks = self.with_scope(|ctx| {
                                 let table_base_x = table_left_x;
                                 ctx.scope.container_inset_pt += ins.left + ins.right + 1.0;
                                 let col_left: f64 =
                                     table_base_x + cols.iter().take(x).map(|c| c.width_pt()).sum::<f64>();
-                                let gutter_pt = if grid.has_gutter && x + 1 < num_cols {
-                                    match grid.cols.get(x * 2 + 1) {
+                                let eff_span = colspan.max(1);
+                                let gutter_pt = if grid.has_gutter && x + eff_span < num_cols {
+                                    let raw_g = (x + eff_span - 1) * 2 + 1;
+                                    match grid.cols.get(raw_g) {
                                         Some(Sizing::Rel(rel)) => {
-                                            (Self::resolve_length_pt(rel.abs, 11.0)
+                                            (Self::resolve_length_pt(rel.abs, base_font_pt)
                                                 + rel.rel.get() * avail_w_pt)
                                                 .max(0.0)
                                         }
@@ -88,13 +99,15 @@ impl<'a> ExtractorContext<'a> {
                                 let span_w: f64 = cols
                                     .iter()
                                     .skip(x)
-                                    .take(colspan.max(1))
+                                    .take(eff_span)
                                     .map(|c| c.width_pt())
                                     .sum::<f64>()
                                     - gutter_pt;
+                                let cell_inner_w = (span_w - ins.left - ins.right).max(12.0);
                                 if span_w > 12.0 {
                                     ctx.scope.active_group_bounds_pt =
                                         Some((col_left, col_left + span_w));
+                                    ctx.scope.active_avail_width_pt = Some(cell_inner_w);
                                 }
                                 ctx.extract_blocks_from_nodes(cnodes, 0, ha)
                             });

@@ -113,6 +113,8 @@ impl<'a> ExtractorContext<'a> {
             base_font_pt
         };
         let line_leading_pt = Self::resolve_length_pt(par.leading.get(chain), par_em_pt);
+        let explicit_line_step_pt =
+            Self::explicit_text_edge_line_step_pt(chain, par_em_pt, line_leading_pt);
         let leading_pt = Self::resolve_length_pt(par.leading.get(chain), default_font_pt);
         let spacing_pt = Self::resolve_length_pt(par.spacing.get(chain), default_font_pt);
         let ends_with_explicit_linebreak = matches!(content.last(), Some(InlineNode::LineBreak));
@@ -141,13 +143,12 @@ impl<'a> ExtractorContext<'a> {
         } else {
             inherited_align
         };
-        let inferred = self
-            .infer_node_halign(children)
-            .unwrap_or(eff_inherited_align);
-        let base_align = if inferred == HAlignIr::Left && eff_inherited_align != HAlignIr::Left {
+        let base_align = if let Some(explicit) = Self::find_explicit_align_elem(children) {
+            explicit
+        } else if eff_inherited_align != HAlignIr::Left {
             eff_inherited_align
         } else {
-            inferred
+            self.infer_node_halign(children).unwrap_or(HAlignIr::Left)
         };
         let align = if base_align == HAlignIr::Left && par.justify.get(chain) {
             HAlignIr::Justify
@@ -204,7 +205,14 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Paragraph),
             children,
         );
-        if let Some(para_lines) = self.collect_paragraph_line_metrics(children, base_font_pt) {
+        let mut para_lines = self.collect_paragraph_line_metrics(children, base_font_pt);
+        if let Some(step_pt) = explicit_line_step_pt
+            && let Some(ref mut pl) = para_lines
+            && pl.uniform_baseline_step_pt.is_none()
+        {
+            pl.uniform_baseline_step_pt = Some(step_pt);
+        }
+        if let Some(para_lines) = para_lines {
             self.layout
                 .reference_layout
                 .entry(id)

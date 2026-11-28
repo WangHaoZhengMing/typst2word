@@ -52,6 +52,12 @@ impl<'a> ExtractorContext<'a> {
         }
         let body_indent_pt = Self::resolve_length_pt(list.body_indent.get(chain), default_font_pt);
         let (items, max_label_w_pt) = self.extract_list_items(children, list_level);
+        if items.is_empty() && !children.is_empty() {
+            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
+            self.layout.parent_node_stack.pop();
+            blocks.extend(fallback);
+            return;
+        }
         self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
@@ -103,6 +109,12 @@ impl<'a> ExtractorContext<'a> {
         }
         let body_indent_pt = Self::resolve_length_pt(en.body_indent.get(chain), default_font_pt);
         let (items, max_label_w_pt) = self.extract_enum_items(en, Some(loc), children, list_level);
+        if items.is_empty() && !children.is_empty() {
+            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
+            self.layout.parent_node_stack.pop();
+            blocks.extend(fallback);
+            return;
+        }
         self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
@@ -170,6 +182,12 @@ impl<'a> ExtractorContext<'a> {
         let chain = self.scoped_style_chain(Some(loc));
         let tight = terms.tight.get(chain);
         let items = self.extract_term_items(children, list_level);
+        if items.is_empty() && !children.is_empty() {
+            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
+            self.layout.parent_node_stack.pop();
+            blocks.extend(fallback);
+            return;
+        }
         self.layout.parent_node_stack.pop();
         if !items.is_empty() {
             self.report.lists_count += 1;
@@ -335,5 +353,71 @@ impl<'a> ExtractorContext<'a> {
         }
 
         items
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::{BlockNode, InlineNode};
+
+    use crate::extract_document_ir;
+
+    fn collect_text(blocks: &[BlockNode], out: &mut String) {
+        for b in blocks {
+            match b {
+                BlockNode::Paragraph { content, .. } => {
+                    for inl in content {
+                        if let InlineNode::Text(r) = inl {
+                            out.push_str(&r.text);
+                        }
+                    }
+                }
+                BlockNode::Table(t) => {
+                    for r in &t.rows {
+                        for c in &r.cells {
+                            collect_text(&c.blocks, out);
+                        }
+                    }
+                }
+                BlockNode::Container(c) => collect_text(&c.body, out),
+                BlockNode::List { items, .. } => {
+                    for it in items {
+                        collect_text(&it.blocks, out);
+                    }
+                }
+                BlockNode::Enum { items, .. } => {
+                    for it in items {
+                        collect_text(&it.blocks, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    #[test]
+    fn custom_grid_show_list_falls_back_without_dropping_items() {
+        let src = r#"
+#set page(width: 400pt, height: 400pt)
+#show list: it => {
+  grid(
+    columns: (auto, 1fr),
+    column-gutter: 0.5em,
+    ..it.children.map(child => ([•], child.body)).flatten(),
+  )
+}
+- Custom alpha item
+- Custom beta item
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let mut all_text = String::new();
+        collect_text(&doc.blocks, &mut all_text);
+        assert!(
+            all_text.contains("Custom alpha item") && all_text.contains("Custom beta item"),
+            "custom show-list content must not be dropped: {all_text:?}"
+        );
     }
 }

@@ -857,6 +857,7 @@ mod tests {
             body: Vec::new(),
             align: ir::HAlignIr::Left,
             placed_offset_pt: None,
+            placed_page_relative: false,
             baseline_shift_pt: None,
         });
         let hr = ir::BlockNode::HorizontalRule {

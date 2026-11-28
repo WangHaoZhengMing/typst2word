@@ -1,11 +1,14 @@
 //! `equation` -> `EquationIr` (pure Typst math AST + `EquationPdfMetricsIr`).
 
+use std::collections::HashSet;
+
 use typst::foundations::Packed;
 use typst::introspection::Location;
-use typst::layout::Point;
+use typst::layout::{OuterHAlignment, Point};
 use typst::math::EquationElem;
-use typst::model::{Numbering, ParElem};
+use typst::model::Numbering;
 use typst::pdf::{PdfMarkerTag, PdfMarkerTagKind};
+use typst::syntax::{FileId, Span};
 
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
@@ -24,6 +27,20 @@ struct EquationTypography {
     cjk_font: Option<String>,
 }
 
+struct LocatedEquationNumber {
+    text: String,
+    runs: Vec<TextRunIr>,
+    excluded_nodes: HashSet<usize>,
+}
+
+struct LeafEqText {
+    node_ptr: usize,
+    abs_x_start: f64,
+    abs_x_end: f64,
+    run: TextRunIr,
+    all_spans_differ_from_eq_file: bool,
+}
+
 impl<'a> ExtractorContext<'a> {
     pub(crate) fn extract_equation(
         &mut self,
@@ -36,11 +53,35 @@ impl<'a> ExtractorContext<'a> {
         let cfg_numbering = eq.numbering.get_cloned(chain);
         let number_span = (is_block && cfg_numbering.is_some() && !eq.span().is_detached())
             .then_some(eq.span());
-        let typo = Self::resolve_equation_typography(children, chain, number_span);
+        let number_align_x = eq
+            .number_align
+            .get(chain)
+            .x()
+            .unwrap_or(OuterHAlignment::End);
+        let located_number = if is_block {
+            Self::locate_equation_number(
+                children,
+                number_span,
+                eq.span().id(),
+                number_align_x,
+                cfg_numbering.is_some(),
+            )
+        } else {
+            None
+        };
+        let empty_excluded = HashSet::new();
+        let excluded_nodes = located_number
+            .as_ref()
+            .map_or(&empty_excluded, |loc_num| &loc_num.excluded_nodes);
+        let mut typo = Self::resolve_equation_typography(children, chain, excluded_nodes);
+        if let Some(ref loc_num) = located_number {
+            typo.number = loc_num.runs.clone();
+        }
         let measured_bbox = Self::measure_equation_bbox(
             children,
             is_block,
             typo.max_glyph_pt.unwrap_or(typo.context_font_size_pt),
+            excluded_nodes,
         );
 
         let body = extract_equation_math_nodes(
@@ -53,8 +94,7 @@ impl<'a> ExtractorContext<'a> {
             typo.cjk_font.as_deref(),
             &typo.fonts,
         );
-        let max_available_width_pt =
-            Some((self.current_column_width_pt() - self.scope.container_inset_pt).max(60.0));
+        let max_available_width_pt = Some(self.current_available_width_pt().max(60.0));
 
         let layout_metrics = EquationLayoutMetricsIr::from_bbox(
             measured_bbox,
@@ -80,17 +120,14 @@ impl<'a> ExtractorContext<'a> {
             .unwrap_or_else(|| eq.body.plain_text().to_string());
         let bookmark = self.anchors.bookmarks.get(&loc).cloned();
 
-        // Extract resolved equation number (e.g. `(1)`, `(2)`, `(3)`) from laid-out `children`
+        // Extract resolved equation number (e.g. `(1)`, `(4.1)`) from laid-out `children`
         // or from the active `#set math.equation(numbering: ...)` pattern.
         let mut numbering_runs = typo.number;
         let numbering_text = if is_block {
-            if !numbering_runs.is_empty() {
+            if let Some(loc_num) = located_number {
+                numbering_runs = loc_num.runs;
                 self.anchors.next_equation_number += 1;
-                Some(numbering_runs.iter().map(|run| run.text.as_str()).collect())
-            } else if let Some((found, runs)) = Self::find_equation_number(children) {
-                numbering_runs = runs;
-                self.anchors.next_equation_number += 1;
-                Some(found)
+                Some(loc_num.text)
             } else if let Some(numbering) = cfg_numbering {
                 let n = self.anchors.next_equation_number as u64;
                 self.anchors.next_equation_number += 1;
@@ -140,7 +177,7 @@ impl<'a> ExtractorContext<'a> {
     fn resolve_equation_typography(
         nodes: &[TreeNode],
         chain: typst::foundations::StyleChain,
-        number_span: Option<typst::syntax::Span>,
+        excluded_nodes: &HashSet<usize>,
     ) -> EquationTypography {
         let mut typo = EquationTypography {
             context_font_size_pt: Self::resolve_length_pt(
@@ -149,7 +186,7 @@ impl<'a> ExtractorContext<'a> {
             ),
             ..Default::default()
         };
-        Self::scan_equation_text_nodes(nodes, &mut typo, number_span);
+        Self::scan_equation_text_nodes(nodes, &mut typo, excluded_nodes);
         if typo.cjk_font.is_none() {
             typo.cjk_font = chain
                 .get_ref(typst::text::TextElem::font)
@@ -163,20 +200,14 @@ impl<'a> ExtractorContext<'a> {
     fn scan_equation_text_nodes(
         nodes: &[TreeNode],
         typo: &mut EquationTypography,
-        number_span: Option<typst::syntax::Span>,
+        excluded_nodes: &HashSet<usize>,
     ) {
         for node in nodes {
+            if excluded_nodes.contains(&(node as *const TreeNode as usize)) {
+                continue;
+            }
             match node {
                 TreeNode::Text { text, .. } => {
-                    // Typst assigns the displayed counter the span of the whole equation.
-                    if !text.glyphs.is_empty()
-                        && text.glyphs.iter().all(|g| Some(g.span.0) == number_span)
-                    {
-                        if let Some(run) = Self::equation_number_run(text) {
-                            typo.number.push(run);
-                        }
-                        continue;
-                    }
                     if text.text.trim().is_empty() {
                         continue;
                     }
@@ -198,17 +229,8 @@ impl<'a> ExtractorContext<'a> {
                         typo.math_font = math;
                     }
                 }
-                TreeNode::Group { pos, children, .. } => {
-                    if pos.x.to_pt() > 220.0 {
-                        let txt = Self::nodes_to_plain_text(children)
-                            .replace('\u{2060}', "")
-                            .trim()
-                            .to_string();
-                        if Self::looks_like_equation_number(&txt) {
-                            continue;
-                        }
-                    }
-                    Self::scan_equation_text_nodes(children, typo, number_span);
+                TreeNode::Group { children, .. } => {
+                    Self::scan_equation_text_nodes(children, typo, excluded_nodes);
                 }
                 TreeNode::Element { elem, children, .. } => {
                     if let Some(marker) = elem.to_packed::<PdfMarkerTag>()
@@ -216,7 +238,7 @@ impl<'a> ExtractorContext<'a> {
                     {
                         continue;
                     }
-                    Self::scan_equation_text_nodes(children, typo, number_span);
+                    Self::scan_equation_text_nodes(children, typo, excluded_nodes);
                 }
                 _ => {}
             }
@@ -230,6 +252,7 @@ impl<'a> ExtractorContext<'a> {
         nodes: &[TreeNode],
         is_block: bool,
         ref_font_pt: f64,
+        excluded_nodes: &HashSet<usize>,
     ) -> Option<(f64, f64)> {
         let mut min_x = f64::INFINITY;
         let mut min_y = f64::INFINITY;
@@ -244,6 +267,7 @@ impl<'a> ExtractorContext<'a> {
             Point::zero(),
             is_block,
             ref_font_pt.max(6.0),
+            excluded_nodes,
             &mut first_page_idx,
             &mut last_text_pos,
             &mut wrapped_inline,
@@ -271,6 +295,7 @@ impl<'a> ExtractorContext<'a> {
         offset: Point,
         is_block: bool,
         ref_font_pt: f64,
+        excluded_nodes: &HashSet<usize>,
         first_page_idx: &mut Option<usize>,
         last_text_pos: &mut Option<(f64, f64)>,
         wrapped_inline: &mut bool,
@@ -280,6 +305,9 @@ impl<'a> ExtractorContext<'a> {
         max_y: &mut f64,
     ) {
         for node in nodes {
+            if excluded_nodes.contains(&(node as *const TreeNode as usize)) {
+                continue;
+            }
             match node {
                 TreeNode::Text { text, pos, .. } => {
                     if text.text.trim().is_empty() {
@@ -333,15 +361,6 @@ impl<'a> ExtractorContext<'a> {
                     pos,
                     children,
                 } => {
-                    if is_block && pos.x.to_pt() > 220.0 {
-                        let txt = Self::nodes_to_plain_text(children)
-                            .replace('\u{2060}', "")
-                            .trim()
-                            .to_string();
-                        if Self::looks_like_equation_number(&txt) {
-                            continue;
-                        }
-                    }
                     let next_offset =
                         offset + *pos + Point::new(group.transform.tx, group.transform.ty);
                     if !children.is_empty() {
@@ -350,6 +369,7 @@ impl<'a> ExtractorContext<'a> {
                             next_offset,
                             is_block,
                             ref_font_pt,
+                            excluded_nodes,
                             first_page_idx,
                             last_text_pos,
                             wrapped_inline,
@@ -386,6 +406,7 @@ impl<'a> ExtractorContext<'a> {
                         offset,
                         is_block,
                         ref_font_pt,
+                        excluded_nodes,
                         first_page_idx,
                         last_text_pos,
                         wrapped_inline,
@@ -409,73 +430,334 @@ impl<'a> ExtractorContext<'a> {
         (!run.text.is_empty()).then_some(run)
     }
 
-    fn find_equation_number(nodes: &[TreeNode]) -> Option<(String, Vec<TextRunIr>)> {
-        for node in nodes {
-            match node {
-                TreeNode::Element { elem, children, .. } => {
-                    let label = elem
-                        .to_packed::<PdfMarkerTag>()
-                        .is_some_and(|m| matches!(m.kind, PdfMarkerTagKind::Label));
-                    if (label || elem.is::<ParElem>())
-                        && let Some(number) = Self::equation_label_runs(children, None)
-                    {
-                        return Some(number);
-                    }
-                    if let Some(number) = Self::find_equation_number(children) {
-                        return Some(number);
-                    }
-                }
-                TreeNode::Group { pos, children, .. } => {
-                    if let Some(number) = Self::find_equation_number(children) {
-                        return Some(number);
-                    }
-                    if pos.x.to_pt() > 220.0
-                        && let Some(number) = Self::equation_label_runs(children, None)
-                        && Self::looks_like_equation_number(&number.0)
-                    {
-                        return Some(number);
-                    }
-                }
-                _ => {}
-            }
-        }
-        Self::equation_label_runs(nodes, Some(260.0))
-            .filter(|(text, _)| Self::looks_like_equation_number(text))
-    }
-
-    fn equation_label_runs(
+    /// Locate a block equation's laid-out numbering label and return its text, runs, and
+    /// excluded `TreeNode` pointers so typography and bbox measurements ignore the label.
+    fn locate_equation_number(
         nodes: &[TreeNode],
-        min_x: Option<f64>,
-    ) -> Option<(String, Vec<TextRunIr>)> {
-        fn collect(nodes: &[TreeNode], min_x: Option<f64>, runs: &mut Vec<TextRunIr>) {
+        number_span: Option<Span>,
+        eq_file_id: Option<FileId>,
+        number_align_x: OuterHAlignment,
+        has_cfg_numbering: bool,
+    ) -> Option<LocatedEquationNumber> {
+        // Priority 1: `PdfMarkerTag(Label)` subtree if present.
+        fn collect_all_runs(
+            nodes: &[TreeNode],
+            runs: &mut Vec<TextRunIr>,
+            excluded: &mut HashSet<usize>,
+        ) {
             for node in nodes {
                 match node {
-                    TreeNode::Text { text, pos, .. } if min_x.is_none_or(|x| pos.x.to_pt() > x) => {
+                    TreeNode::Text { text, .. } => {
+                        excluded.insert(node as *const TreeNode as usize);
                         if let Some(run) = ExtractorContext::equation_number_run(text) {
                             runs.push(run);
                         }
                     }
-                    TreeNode::Group { children, pos, .. }
-                    | TreeNode::Element { children, pos, .. } => {
-                        collect(children, min_x.map(|x| x - pos.x.to_pt()), runs);
+                    TreeNode::Group { children, .. } | TreeNode::Element { children, .. } => {
+                        collect_all_runs(children, runs, excluded);
                     }
                     _ => {}
                 }
             }
         }
-        let mut runs = Vec::new();
-        collect(nodes, min_x, &mut runs);
-        let label: String = runs.iter().map(|run| run.text.as_str()).collect();
-        let trimmed = label.trim();
-        (!trimmed.is_empty()).then(|| (trimmed.to_string(), runs))
+        fn find_pdf_label(nodes: &[TreeNode]) -> Option<LocatedEquationNumber> {
+            for node in nodes {
+                match node {
+                    TreeNode::Element { elem, children, .. } => {
+                        if let Some(marker) = elem.to_packed::<PdfMarkerTag>()
+                            && matches!(marker.kind, PdfMarkerTagKind::Label)
+                        {
+                            let mut runs = Vec::new();
+                            let mut excluded = HashSet::new();
+                            excluded.insert(node as *const TreeNode as usize);
+                            collect_all_runs(children, &mut runs, &mut excluded);
+                            let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+                            let trimmed = joined.trim();
+                            if !trimmed.is_empty() {
+                                return Some(LocatedEquationNumber {
+                                    text: trimmed.to_string(),
+                                    runs,
+                                    excluded_nodes: excluded,
+                                });
+                            }
+                        }
+                        if let Some(found) = find_pdf_label(children) {
+                            return Some(found);
+                        }
+                    }
+                    TreeNode::Group { children, .. } => {
+                        if let Some(found) = find_pdf_label(children) {
+                            return Some(found);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        if let Some(found) = find_pdf_label(nodes) {
+            return Some(found);
+        }
+
+        // Priority 2: Text runs whose glyphs match `number_span` (`g.span.0 == eq.span()`).
+        if let Some(span) = number_span {
+            fn collect_span_runs(
+                nodes: &[TreeNode],
+                span: Span,
+                runs: &mut Vec<TextRunIr>,
+                excluded: &mut HashSet<usize>,
+            ) {
+                for node in nodes {
+                    match node {
+                        TreeNode::Text { text, .. } => {
+                            if !text.glyphs.is_empty()
+                                && text.glyphs.iter().all(|g| g.span.0 == span)
+                            {
+                                excluded.insert(node as *const TreeNode as usize);
+                                if let Some(run) = ExtractorContext::equation_number_run(text) {
+                                    runs.push(run);
+                                }
+                            }
+                        }
+                        TreeNode::Element { elem, children, .. } => {
+                            if elem
+                                .to_packed::<PdfMarkerTag>()
+                                .is_some_and(|m| matches!(m.kind, PdfMarkerTagKind::Label))
+                            {
+                                continue;
+                            }
+                            collect_span_runs(children, span, runs, excluded);
+                        }
+                        TreeNode::Group { children, .. } => {
+                            collect_span_runs(children, span, runs, excluded);
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            let mut runs = Vec::new();
+            let mut excluded = HashSet::new();
+            collect_span_runs(nodes, span, &mut runs, &mut excluded);
+            let joined: String = runs.iter().map(|r| r.text.as_str()).collect();
+            let trimmed = joined.trim();
+            if !trimmed.is_empty() {
+                return Some(LocatedEquationNumber {
+                    text: trimmed.to_string(),
+                    runs,
+                    excluded_nodes: excluded,
+                });
+            }
+        }
+
+        // Priority 3: Horizontal edge clustering with accumulated offsets for `Numbering::Func`
+        // closures from templates or custom helpers.
+        if !has_cfg_numbering {
+            return None;
+        }
+        fn collect_leaves(
+            nodes: &[TreeNode],
+            offset: Point,
+            eq_file_id: Option<FileId>,
+            out: &mut Vec<LeafEqText>,
+        ) {
+            for node in nodes {
+                match node {
+                    TreeNode::Text { text, pos, .. } => {
+                        if text.text.replace("\u{2060}", "").trim().is_empty() {
+                            continue;
+                        }
+                        let Some(run) = ExtractorContext::equation_number_run(text) else {
+                            continue;
+                        };
+                        let abs_x_start = (offset.x + pos.x).to_pt();
+                        let abs_x_end = abs_x_start + text.width().to_pt().max(0.0);
+                        let all_spans_differ_from_eq_file = eq_file_id.is_some_and(|eq_fid| {
+                            !text.glyphs.is_empty()
+                                && text
+                                    .glyphs
+                                    .iter()
+                                    .all(|g| g.span.0.id().is_some_and(|gid| gid != eq_fid))
+                        });
+                        out.push(LeafEqText {
+                            node_ptr: node as *const TreeNode as usize,
+                            abs_x_start,
+                            abs_x_end,
+                            run,
+                            all_spans_differ_from_eq_file,
+                        });
+                    }
+                    TreeNode::Group {
+                        group,
+                        pos,
+                        children,
+                    } => {
+                        let next_offset =
+                            offset + *pos + Point::new(group.transform.tx, group.transform.ty);
+                        collect_leaves(children, next_offset, eq_file_id, out);
+                    }
+                    TreeNode::Element { elem, children, .. } => {
+                        if elem
+                            .to_packed::<PdfMarkerTag>()
+                            .is_some_and(|m| matches!(m.kind, PdfMarkerTagKind::Label))
+                        {
+                            continue;
+                        }
+                        collect_leaves(children, offset, eq_file_id, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut leaves = Vec::new();
+        collect_leaves(nodes, Point::zero(), eq_file_id, &mut leaves);
+        if leaves.is_empty() {
+            return None;
+        }
+        leaves.sort_by(|a, b| {
+            a.abs_x_start
+                .total_cmp(&b.abs_x_start)
+                .then_with(|| a.abs_x_end.total_cmp(&b.abs_x_end))
+        });
+
+        let mut clusters: Vec<Vec<LeafEqText>> = Vec::new();
+        let mut cluster_max_end = 0.0_f64;
+        for leaf in leaves {
+            if let Some(cur) = clusters.last_mut() {
+                let prev_differs = cur.last().is_some_and(|l| l.all_spans_differ_from_eq_file);
+                let gap = leaf.abs_x_start - cluster_max_end;
+                if gap >= 10.0
+                    || (eq_file_id.is_some() && prev_differs != leaf.all_spans_differ_from_eq_file)
+                {
+                    cluster_max_end = leaf.abs_x_end;
+                    clusters.push(vec![leaf]);
+                } else {
+                    cluster_max_end = cluster_max_end.max(leaf.abs_x_end);
+                    cur.push(leaf);
+                }
+            } else {
+                cluster_max_end = leaf.abs_x_end;
+                clusters.push(vec![leaf]);
+            }
+        }
+
+        let align_left = matches!(
+            number_align_x,
+            OuterHAlignment::Left | OuterHAlignment::Start
+        );
+        let edge = if align_left {
+            clusters.first()?
+        } else {
+            clusters.last()?
+        };
+        let raw_edge_text: String = edge.iter().map(|l| l.run.text.as_str()).collect();
+        let edge_text = raw_edge_text.replace('\u{2060}', "").trim().to_string();
+        let distinct_file_cluster = eq_file_id.is_some()
+            && !edge.is_empty()
+            && edge.iter().all(|l| l.all_spans_differ_from_eq_file);
+        if (clusters.len() >= 2 || distinct_file_cluster)
+            && Self::looks_like_equation_number(&edge_text)
+        {
+            let excluded_nodes = edge.iter().map(|l| l.node_ptr).collect();
+            let runs = edge.iter().map(|l| l.run.clone()).collect();
+            return Some(LocatedEquationNumber {
+                text: edge_text,
+                runs,
+                excluded_nodes,
+            });
+        }
+        None
     }
 
     pub(crate) fn looks_like_equation_number(s: &str) -> bool {
-        if s.len() < 2 || s.len() > 16 {
+        let char_len = s.chars().count();
+        if !(2..=16).contains(&char_len) {
             return false;
         }
-        let has_parens =
-            (s.starts_with('(') && s.ends_with(')')) || (s.starts_with('[') && s.ends_with(']'));
+        let has_parens = (s.starts_with('(') && s.ends_with(')'))
+            || (s.starts_with('[') && s.ends_with(']'))
+            || (s.starts_with('（') && s.ends_with('）'))
+            || (s.starts_with('【') && s.ends_with('】'));
         has_parens && s.chars().any(|c| c.is_ascii_alphanumeric())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn custom_func_equation_numbering_extracts_label() {
+        let src = r#"
+#set page(width: 400pt, height: 200pt)
+#set math.equation(numbering: n => "(4." + str(n) + ")")
+$ E = m c^2 $
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let eq = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::EquationBlock(eq) => Some(eq),
+                _ => None,
+            })
+            .expect("expected block equation");
+        assert_eq!(eq.numbering_text.as_deref(), Some("(4.1)"));
+        let joined: String = eq.numbering_runs.iter().map(|r| r.text.as_str()).collect();
+        assert_eq!(joined.trim(), "(4.1)");
+    }
+
+    #[test]
+    fn external_template_func_numbering_fullwidth_and_left_aligned_excludes_label_from_bbox_and_font() {
+        let tmpl = r#"
+#let apply_eq(body) = {
+  set math.equation(
+    numbering: n => text(size: 20pt)[（4.#str(n)）],
+    number-align: left,
+  )
+  body
+}
+"#;
+        let main = r#"
+#import "tmpl.typ": apply_eq
+#set page(width: 400pt, height: 200pt)
+#set text(size: 11pt)
+#show: apply_eq
+$ x + y = z $
+"#;
+        let world = TypstWorld::from_virtual_main("main.typ", main, None)
+            .expect("virtual main")
+            .with_virtual_only(true);
+        world.add_virtual_file("tmpl.typ", tmpl).expect("add tmpl");
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let eq = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::EquationBlock(eq) => Some(eq),
+                _ => None,
+            })
+            .expect("expected block equation");
+        assert_eq!(eq.numbering_text.as_deref(), Some("（4.1）"));
+        assert!(
+            eq.font_size_pt.unwrap_or(0.0) < 15.0,
+            "label 20pt font must not pollute equation font_size_pt: {:?}",
+            eq.font_size_pt
+        );
+        let width_pt = match eq.layout_metrics {
+            ir::EquationLayoutMetricsIr::Measured { width_pt, .. } => width_pt,
+            ir::EquationLayoutMetricsIr::Unmeasured { .. } => panic!("expected Measured metrics"),
+        };
+        assert!(
+            width_pt < 100.0,
+            "left label must be excluded from equation bbox width_pt: {}",
+            width_pt
+        );
     }
 }

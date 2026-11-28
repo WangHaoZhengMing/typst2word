@@ -277,6 +277,7 @@ fn solve_shape_body_inset_pt(
                     *is_cjk,
                     *w_line,
                 );
+                let min_nonclip_exact_pt = if *is_cjk { *sz * 1.18 } else { *sz * 1.08 };
                 if lb.first_is_single_line_para && b_y < inscribed_pt + a_word - 0.2 {
                     // In Word `PTLS7`, `w:lineRule="exact"` anchors the paragraph's natural
                     // `usWinDescent` (`d0_exact`) to the bottom of `H_0`:
@@ -337,22 +338,24 @@ fn solve_shape_body_inset_pt(
                         crate::units::pt_to_dxa(exact_h0_pt).max(80)
                     };
                     let actual_h0_pt = exact_line_dxa as f64 / 20.0;
-                    let after_dxa = b1_and_a1
-                        .map(|(b_1, a1_eff)| {
-                            let after_pt =
-                                (b_1 - (inscribed_pt + actual_h0_pt + a1_eff)).max(0.0);
-                            crate::units::pt_to_dxa(after_pt)
-                        })
-                        .unwrap_or(0);
-                    let unshifted_b0_pt = inscribed_pt + actual_h0_pt - d0_exact;
-                    let shift_half_pt = (-(b_y - unshifted_b0_pt) * 2.0).round() as i32;
-                    let run_position_half_pt =
-                        (b1_and_a1.is_some() && shift_half_pt != 0).then_some(shift_half_pt);
-                    first_para_exact = Some(FirstParaExactLayout {
-                        line_dxa: exact_line_dxa,
-                        after_dxa,
-                        run_position_half_pt,
-                    });
+                    if actual_h0_pt >= min_nonclip_exact_pt {
+                        let after_dxa = b1_and_a1
+                            .map(|(b_1, a1_eff)| {
+                                let after_pt =
+                                    (b_1 - (inscribed_pt + actual_h0_pt + a1_eff)).max(0.0);
+                                crate::units::pt_to_dxa(after_pt)
+                            })
+                            .unwrap_or(0);
+                        let unshifted_b0_pt = inscribed_pt + actual_h0_pt - d0_exact;
+                        let shift_half_pt = (-(b_y - unshifted_b0_pt) * 2.0).round() as i32;
+                        let run_position_half_pt =
+                            (b1_and_a1.is_some() && shift_half_pt != 0).then_some(shift_half_pt);
+                        first_para_exact = Some(FirstParaExactLayout {
+                            line_dxa: exact_line_dxa,
+                            after_dxa,
+                            run_position_half_pt,
+                        });
+                    }
                     0.0
                 } else if matches!(shape.body.first(), Some(BlockNode::CodeBlock { .. }))
                     && let Some(step_pt) = lb.first_para_exact_step_pt
@@ -370,7 +373,10 @@ fn solve_shape_body_inset_pt(
                         );
                     let max_per_line_pt =
                         (shape.height_pt - inscribed_pt).max(8.0) / (lb.first_visual_line_count as f64);
-                    if is_wrapped_single_code_para && step_pt > max_per_line_pt - 0.1 {
+                    if is_wrapped_single_code_para
+                        && step_pt > max_per_line_pt - 0.1
+                        && max_per_line_pt >= min_nonclip_exact_pt
+                    {
                         let exact_line_dxa = ((max_per_line_pt * 20.0).floor() as i64).max(120);
                         first_para_exact = Some(FirstParaExactLayout {
                             line_dxa: exact_line_dxa,
@@ -639,4 +645,71 @@ fn visit_first_line_runs(
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ir::{BordersIr, NodeId, ParagraphStyleIr, SidesPtIr, TextRunIr};
+
+    #[test]
+    fn first_para_exact_refuses_sub_glyph_clipping_line_height() {
+        let shape = ShapeIr {
+            id: NodeId(1),
+            kind: ShapeKindIr::Rect,
+            width_pt: 200.0,
+            height_pt: 18.0,
+            fill: Some("F5F5F5".to_string()),
+            fill_rule_even_odd: false,
+            stroke: None,
+            borders: BordersIr::default(),
+            corner_radius_pt: Some(4.0),
+            inset: SidesPtIr {
+                top: 4.0,
+                bottom: 4.0,
+                left: 4.0,
+                right: 4.0,
+            },
+            rotation_deg: 0.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+            body: vec![BlockNode::Paragraph {
+                id: NodeId(2),
+                content: vec![InlineNode::Text(TextRunIr {
+                    text: "李四".to_string(),
+                    font_family: Some("KaiTi".to_string()),
+                    font_size_pt: Some(15.0),
+                    ..Default::default()
+                })],
+                style: ParagraphStyleIr {
+                    resolved_font_size_pt: Some(15.0),
+                    ..Default::default()
+                },
+                bookmark: None,
+            }],
+            align: HAlignIr::Center,
+            placed_offset_pt: None,
+            placed_page_relative: false,
+            baseline_shift_pt: None,
+        };
+        let baselines = ShapeLocalBaselinesPt {
+            first_baseline_pt: 11.0,
+            first_is_single_line_para: true,
+            first_visual_line_count: 1,
+            first_para_exact_step_pt: None,
+            second_baseline_and_step_pt: None,
+        };
+        let solved = solve_shape_geometry_with_baselines(
+            &shape,
+            false,
+            240,
+            None,
+            Some(baselines),
+            &BTreeMap::new(),
+        );
+        assert!(
+            solved.first_para_exact.is_none(),
+            "must refuse exact lineRule below 1.18 * 15pt = 17.7pt to avoid glyph clipping"
+        );
+    }
 }

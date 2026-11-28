@@ -155,6 +155,7 @@ mod tests {
                 }],
                 align: HAlignIr::Left,
                 placed_offset_pt: None,
+                placed_page_relative: false,
                 baseline_shift_pt: None,
             }),
             BlockNode::CetzCanvas(CetzCanvasIr {
@@ -214,6 +215,215 @@ mod tests {
         assert!(
             footer.contains("SECTIONPAGES \\* Arabic \\* CHARFORMAT"),
             "expected SECTIONPAGES complex field with CHARFORMAT, got: {footer}"
+        );
+    }
+
+    #[test]
+    fn placed_large_title_textbox_clamps_line_floor_and_uses_sp_autofit() {
+        use word_construct::model::{
+            BordersIr, HAlignIr, InlineNode, NodeId, ParagraphStyleIr, ShapeIr, ShapeKindIr,
+            SidesPtIr, TextRunIr,
+        };
+
+        let mut doc = WordDocument::default();
+        doc.blocks = vec![BlockNode::Paragraph {
+            id: NodeId::UNSET,
+            content: vec![InlineNode::ShapeInline(ShapeIr {
+                id: NodeId::UNSET,
+                kind: ShapeKindIr::Rect,
+                width_pt: 500.0,
+                height_pt: 55.0,
+                fill: None,
+                fill_rule_even_odd: false,
+                stroke: None,
+                borders: BordersIr::default(),
+                corner_radius_pt: None,
+                inset: SidesPtIr::zero(),
+                rotation_deg: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                body: vec![BlockNode::Paragraph {
+                    id: NodeId::UNSET,
+                    content: vec![InlineNode::Text(TextRunIr {
+                        text: "硕士学位论文".to_string(),
+                        font_family: Some("FZXiaoBiaoSong-B05S".to_string()),
+                        font_size_pt: Some(45.0),
+                        ..Default::default()
+                    })],
+                    style: ParagraphStyleIr {
+                        align: HAlignIr::Center,
+                        line_spacing_pt: Some(9.24),
+                        resolved_font_size_pt: Some(45.0),
+                        ..Default::default()
+                    },
+                    bookmark: None,
+                }],
+                align: HAlignIr::Left,
+                placed_offset_pt: Some((12.0, 246.5)),
+                placed_page_relative: true,
+                baseline_shift_pt: None,
+            })],
+            style: ParagraphStyleIr::default(),
+            bookmark: None,
+        }];
+
+        let bytes = write_docx_to_bytes(&doc).expect("build docx");
+        let xml = read_zip_entry(&bytes, "word/document.xml");
+        assert!(
+            xml.contains(r#"w:line="240""#),
+            "expected single-line placed title textbox to clamp w:line to 240, got: {xml}"
+        );
+        assert!(
+            xml.contains("<a:spAutoFit/>"),
+            "expected borderless placed textbox to use <a:spAutoFit/>, got: {xml}"
+        );
+    }
+
+    #[test]
+    fn textbox_with_kaiti_table_and_tight_bordered_box_avoid_clipping() {
+        use word_construct::model::{
+            BlockNode, BordersIr, DocumentIr, HAlignIr, InlineNode, NodeId, ParagraphStyleIr,
+            ShapeIr, ShapeKindIr, SidesPtIr, StrokeIr, TableCellIr, TableColTrackIr, TableIr,
+            TableKindIr, TableRowIr, TextRunIr, VAlignIr,
+        };
+
+        let mut doc = DocumentIr::default();
+        let make_cell = |x: usize, w_sz: f64, fam: &str, txt: &str| TableCellIr {
+            x,
+            y: 0,
+            colspan: 1,
+            rowspan: 1,
+            fill: None,
+            borders: BordersIr::default(),
+            inset: SidesPtIr::zero(),
+            halign: HAlignIr::Center,
+            valign: VAlignIr::Bottom,
+            is_header_cell: false,
+            blocks: vec![BlockNode::Paragraph {
+                id: NodeId::UNSET,
+                content: vec![InlineNode::Text(TextRunIr {
+                    text: txt.to_string(),
+                    font_family: Some(fam.to_string()),
+                    font_size_pt: Some(w_sz),
+                    ..Default::default()
+                })],
+                style: ParagraphStyleIr {
+                    align: HAlignIr::Center,
+                    line_spacing_pt: None,
+                    resolved_font_size_pt: Some(w_sz),
+                    ..Default::default()
+                },
+                bookmark: None,
+            }],
+        };
+
+        doc.blocks = vec![
+            BlockNode::Paragraph {
+                id: NodeId::UNSET,
+                content: vec![InlineNode::ShapeInline(ShapeIr {
+                    id: NodeId::UNSET,
+                    kind: ShapeKindIr::Rect,
+                    width_pt: 436.8,
+                    height_pt: 30.4,
+                    fill: None,
+                    fill_rule_even_odd: false,
+                    stroke: None,
+                    borders: BordersIr::default(),
+                    corner_radius_pt: None,
+                    inset: SidesPtIr::zero(),
+                    rotation_deg: 0.0,
+                    scale_x: 1.0,
+                    scale_y: 1.0,
+                    body: vec![BlockNode::Table(TableIr {
+                        id: NodeId::UNSET,
+                        kind: TableKindIr::SemanticTable,
+                        cols: vec![
+                            TableColTrackIr::Fixed { width_pt: 222.5 },
+                            TableColTrackIr::Fixed { width_pt: 222.5 },
+                        ],
+                        row_heights_pt: vec![30.4],
+                        header_rows: 0,
+                        footer_rows: 0,
+                        rows: vec![TableRowIr {
+                            height_pt: Some(30.4),
+                            is_header: false,
+                            is_footer: false,
+                            cells: vec![
+                                make_cell(0, 14.0, "SimHei", "导师"),
+                                make_cell(1, 15.0, "KaiTi", "李四"),
+                            ],
+                        }],
+                        align: HAlignIr::Center,
+                        left_indent_pt: 0.0,
+                        summary: None,
+                    })],
+                    align: HAlignIr::Left,
+                    placed_offset_pt: Some((83.6, 604.7)),
+                    placed_page_relative: true,
+                    baseline_shift_pt: None,
+                })],
+                style: ParagraphStyleIr::default(),
+                bookmark: None,
+            },
+            BlockNode::ShapeBlock(ShapeIr {
+                id: NodeId::UNSET,
+                kind: ShapeKindIr::Rect,
+                width_pt: 200.0,
+                height_pt: 18.0,
+                fill: Some("EEF2FF".to_string()),
+                fill_rule_even_odd: false,
+                stroke: Some(StrokeIr {
+                    color: "6366F1".to_string(),
+                    thickness_pt: 1.0,
+                    ..Default::default()
+                }),
+                borders: BordersIr::default(),
+                corner_radius_pt: None,
+                inset: SidesPtIr {
+                    top: 6.0,
+                    bottom: 6.0,
+                    left: 6.0,
+                    right: 6.0,
+                },
+                rotation_deg: 0.0,
+                scale_x: 1.0,
+                scale_y: 1.0,
+                body: vec![BlockNode::Paragraph {
+                    id: NodeId::UNSET,
+                    content: vec![InlineNode::Text(TextRunIr {
+                        text: "Tight Bordered Textbox Line".to_string(),
+                        font_family: Some("Times New Roman".to_string()),
+                        font_size_pt: Some(14.0),
+                        ..Default::default()
+                    })],
+                    style: ParagraphStyleIr {
+                        resolved_font_size_pt: Some(14.0),
+                        ..Default::default()
+                    },
+                    bookmark: None,
+                }],
+                align: HAlignIr::Left,
+                placed_offset_pt: None,
+                placed_page_relative: false,
+                baseline_shift_pt: None,
+            }),
+        ];
+
+        let word_doc = WordDocument::from(&doc);
+        let bytes = write_docx_to_bytes(&word_doc).expect("build docx");
+        let xml = read_zip_entry(&bytes, "word/document.xml");
+        assert!(
+            !xml.contains(r#"w:line="185""#) && !xml.contains(r#"w:line="186""#),
+            "15pt KaiTi / 14pt SimHei cell must not emit sub-single w:line < 240: {xml}"
+        );
+        // Placed table box width (445pt + 2pt = 447pt = 5676900 EMU) must exceed 436.8pt (5547360 EMU).
+        assert!(
+            xml.contains(r#"cx="5676900""#),
+            "placed shape width must expand to enclose wider nested table: {xml}"
+        );
+        assert!(
+            !xml.contains("<a:noAutofit/>"),
+            "tight bordered textbox and nested-table textbox must both enable <a:spAutoFit/>: {xml}"
         );
     }
 }

@@ -17,6 +17,10 @@ pub struct ImageIr {
     pub align: HAlignIr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_offset_pt: Option<(f64, f64)>,
+    /// When `true` alongside `placed_offset_pt`, anchor coordinates are relative to the physical
+    /// page origin (`relativeFrom="page"`) rather than the enclosing flow column/paragraph.
+    #[serde(default)]
+    pub placed_page_relative: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

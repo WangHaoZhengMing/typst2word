@@ -103,6 +103,43 @@ impl WordCellMarginsDxa {
         }
     }
 
+    /// Solve `<w:tcMar>` in row context, zeroing vertical padding on exact-height rows and on
+    /// vertically-centered cells inside explicit-height rows, while restoring Word's visual
+    /// bottom breathing room (`+70 dxa`) on unfixed final rows of semantic tables.
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_for_row_with_valign(
+        inset_top_pt: f64,
+        inset_bottom_pt: f64,
+        inset_left_pt: f64,
+        inset_right_pt: f64,
+        role: TableCellRole,
+        is_exact_height: bool,
+        has_explicit_row_height: bool,
+        valign: crate::model::VAlignIr,
+        is_last_row: bool,
+    ) -> Self {
+        let mut margins = Self::solve(
+            inset_top_pt,
+            inset_bottom_pt,
+            inset_left_pt,
+            inset_right_pt,
+            role,
+        );
+        if is_exact_height
+            || (has_explicit_row_height && valign == crate::model::VAlignIr::Center)
+        {
+            margins.top_dxa = 0;
+            margins.bottom_dxa = 0;
+        } else if matches!(role, TableCellRole::SemanticTable { .. })
+            && is_last_row
+            && inset_bottom_pt >= 2.5
+        {
+            margins.bottom_dxa += 70;
+        }
+        margins
+    }
+
     /// Solve `<w:tcMar>` in row context, zeroing vertical padding on exact-height rows and
     /// restoring Word's visual bottom breathing room (`+70 dxa`) on the final row of semantic tables.
     #[inline]
@@ -115,22 +152,16 @@ impl WordCellMarginsDxa {
         is_exact_height: bool,
         is_last_row: bool,
     ) -> Self {
-        let mut margins = Self::solve(
+        Self::solve_for_row_with_valign(
             inset_top_pt,
             inset_bottom_pt,
             inset_left_pt,
             inset_right_pt,
             role,
-        );
-        if is_exact_height {
-            margins.top_dxa = 0;
-            margins.bottom_dxa = 0;
-        } else if matches!(role, TableCellRole::SemanticTable { .. })
-            && is_last_row
-            && inset_bottom_pt >= 2.5
-        {
-            margins.bottom_dxa += 70;
-        }
-        margins
+            is_exact_height,
+            false,
+            crate::model::VAlignIr::Top,
+            is_last_row,
+        )
     }
 }

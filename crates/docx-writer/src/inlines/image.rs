@@ -25,13 +25,18 @@ impl<'a> DocxWriter<'a> {
         if let Some((dx_pt, dy_pt)) = img.placed_offset_pt {
             let dx_emu = pt_to_emu(dx_pt);
             let dy_emu = pt_to_emu(dy_pt);
+            let (rel_h, rel_v) = if img.placed_page_relative {
+                ("page", "page")
+            } else {
+                ("column", "paragraph")
+            };
             let _ = write!(
                 out,
                 concat!(
                     r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="25165824" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">"#,
                     r#"<wp:simplePos x="0" y="0"/>"#,
-                    r#"<wp:positionH relativeFrom="column"><wp:posOffset>{dx_emu}</wp:posOffset></wp:positionH>"#,
-                    r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>{dy_emu}</wp:posOffset></wp:positionV>"#,
+                    r#"<wp:positionH relativeFrom="{rel_h}"><wp:posOffset>{dx_emu}</wp:posOffset></wp:positionH>"#,
+                    r#"<wp:positionV relativeFrom="{rel_v}"><wp:posOffset>{dy_emu}</wp:posOffset></wp:positionV>"#,
                     r#"<wp:extent cx="{cx}" cy="{cy}"/>"#,
                     r#"<wp:effectExtent l="0" t="0" r="0" b="0"/>"#,
                     r#"<wp:wrapNone/>"#,
@@ -44,6 +49,8 @@ impl<'a> DocxWriter<'a> {
                     r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
                     r#"</pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
                 ),
+                rel_h = rel_h,
+                rel_v = rel_v,
                 dx_emu = dx_emu,
                 dy_emu = dy_emu,
                 cx = cx,

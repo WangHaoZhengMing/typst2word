@@ -1,8 +1,10 @@
 //! `title` / `heading` -> `BlockNode::Title` / `BlockNode::Heading`.
 
+use std::ops::ControlFlow;
+
 use typst::foundations::Packed;
 use typst::introspection::Location;
-use typst::layout::{BlockElem, BoxElem, Point};
+use typst::layout::{BlockElem, BoxElem, HideElem, PagebreakElem, Point};
 use typst::model::HeadingElem;
 use typst::pdf::ArtifactElem;
 use typst::syntax::Span;
@@ -84,6 +86,12 @@ impl<'a> ExtractorContext<'a> {
         let bookmark = self.anchors.bookmarks.get(&loc).cloned();
         let (numbering, content) =
             self.extract_heading_numbering_and_body(heading, Some(loc), &content_nodes);
+        if Self::has_leading_pagebreak(children)
+            && !blocks.is_empty()
+            && !matches!(blocks.last(), Some(BlockNode::PageBreak))
+        {
+            blocks.push(BlockNode::PageBreak);
+        }
         let id = self.alloc_node_with_fragments(
             heading.span(),
             Some(loc),
@@ -460,5 +468,94 @@ impl<'a> ExtractorContext<'a> {
         }
 
         if prefix_done { Some(out) } else { None }
+    }
+
+    fn has_leading_pagebreak(nodes: &[TreeNode]) -> bool {
+        fn scan(nodes: &[TreeNode]) -> ControlFlow<bool> {
+            for node in nodes {
+                match node {
+                    TreeNode::Text { text, .. } => {
+                        if !text.text.trim().is_empty() {
+                            return ControlFlow::Break(false);
+                        }
+                    }
+                    TreeNode::Image { .. } | TreeNode::Shape { .. } => {
+                        return ControlFlow::Break(false);
+                    }
+                    TreeNode::Group { children, .. } => {
+                        scan(children)?;
+                    }
+                    TreeNode::Element { elem, children, .. } => {
+                        if elem.is::<PagebreakElem>() {
+                            return ControlFlow::Break(true);
+                        }
+                        if ExtractorContext::is_page_furniture_elem(elem) || elem.is::<HideElem>() {
+                            continue;
+                        }
+                        scan(children)?;
+                    }
+                    TreeNode::Link { .. } => {}
+                }
+            }
+            ControlFlow::Continue(())
+        }
+        matches!(scan(nodes), ControlFlow::Break(true))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{CompiledTypstDocument, TypstWorld};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn stacked_show_heading_with_leading_pagebreak_preserves_pagebreak_before_second_h1() {
+        let src = r#"
+#set page(paper: "a4", margin: 72pt)
+#show heading.where(level: 1): it => {
+  if query(heading.where(level: 1).before(here())).len() > 1 {
+    pagebreak()
+    it
+  } else {
+    it
+  }
+}
+#show heading.where(level: 1): it => {
+  set align(center)
+  v(0.5pt)
+  it
+}
+= 摘 要
+中文摘要内容。
+#v(18pt)
+关键词：测试
+
+#heading(outlined: false)[Abstract]
+English abstract content.
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = CompiledTypstDocument::compile(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+
+        let heading_indices: Vec<usize> = doc
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(i, b)| matches!(b, BlockNode::Heading { level: 1, .. }).then_some(i))
+            .collect();
+        assert_eq!(
+            heading_indices.len(),
+            2,
+            "expected 2 H1 headings, got {:?}",
+            doc.blocks
+        );
+        let second_h1_idx = heading_indices[1];
+        assert!(
+            second_h1_idx > 0 && matches!(doc.blocks[second_h1_idx - 1], BlockNode::PageBreak),
+            "expected BlockNode::PageBreak immediately before second H1 (Abstract), got {:?}",
+            &doc.blocks[..=second_h1_idx]
+        );
     }
 }

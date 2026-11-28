@@ -257,10 +257,16 @@ impl<'a> ExtractorContext<'a> {
             children,
         );
         let mut body_blocks = self.with_scope(|ctx| {
-            if !has_full_width_child_group && has_box_sides {
-                ctx.scope.container_inset_pt += 2.0 * inferred_pad + 3.0;
+            let container_pad_x = if !has_full_width_child_group && has_box_sides {
+                2.0 * inferred_pad + 3.0
+            } else {
+                0.0
+            };
+            if container_pad_x > 0.0 {
+                ctx.scope.container_inset_pt += container_pad_x;
             }
             ctx.scope.active_group_bounds_pt = Some((0.0, width_pt));
+            ctx.scope.active_avail_width_pt = Some((width_pt - container_pad_x).max(20.0));
             ctx.layout.parent_node_stack.push(id);
             let blocks =
                 ctx.extract_blocks_from_nodes(&content_nodes, list_level, inherited_align);
@@ -594,6 +600,7 @@ impl<'a> ExtractorContext<'a> {
             body: body_blocks,
             align: inherited_align,
             placed_offset_pt: None,
+            placed_page_relative: false,
             baseline_shift_pt: None,
         }))
     }
@@ -738,6 +745,8 @@ impl<'a> ExtractorContext<'a> {
                 let nl = cur_l + in_l;
                 let nr = (cur_r - in_r).max(nl + 20.0);
                 ctx.scope.active_group_bounds_pt = Some((nl, nr));
+                let cur_avail = ctx.current_available_width_pt();
+                ctx.scope.active_avail_width_pt = Some((cur_avail - in_l - in_r).max(20.0));
             }
             ctx.extract_blocks_from_nodes(children, list_level, inherited_align)
         });

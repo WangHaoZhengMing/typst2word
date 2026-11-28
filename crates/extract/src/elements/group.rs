@@ -73,6 +73,8 @@ impl<'a> ExtractorContext<'a> {
                     }
                     None => Some((0.0, gw)),
                 };
+                ctx.scope.active_avail_width_pt =
+                    Some(ctx.scope.active_avail_width_pt.map_or(gw, |av| av.min(gw)));
             }
             ctx.extract_blocks_from_nodes(children, list_level, inherited_align)
         });

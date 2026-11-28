@@ -2,13 +2,13 @@
 //! converged Typst `Location` to its exact scoped `Styles`, pre-resolved
 //! style snapshot, source `Span`, and semantic parent `Location`.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use typst::foundations::{Smart, StyleChain, StyledElem, Styles, Target, TargetElem};
 use typst::introspection::{Location, Tag};
-use typst::layout::{BlockElem, Dir, Frame, FrameItem, Length};
-use typst::model::{EnumElem, Linebreaks, ListElem, ParElem};
+use typst::layout::{BlockElem, Dir, Frame, FrameItem, GridCell, Length};
+use typst::model::{EnumElem, Linebreaks, ListElem, ParElem, TableCell};
 use typst::syntax::Span;
 use typst::text::{FontStyle, FontWeight, TextElem};
 use typst_layout::PagedDocument;
@@ -154,6 +154,9 @@ impl RealizedSemanticStore {
             active_styles: Arc::clone(&root_styles),
             active_style: root_style.clone(),
             parent_stack: Vec::new(),
+            cell_scopes: Vec::new(),
+            pending_cell_style: None,
+            awaiting_cell_scope: HashSet::new(),
         };
 
         for page in doc.pages() {
@@ -216,6 +219,16 @@ struct StoreBuilder {
     active_styles: Arc<Styles>,
     active_style: RealizedStyleSnapshot,
     parent_stack: Vec<Location>,
+    /// Saved outer `active_styles`/`active_style` pushed when entering a `TableCell` or `GridCell`
+    /// so styles inside one flattened table cell never leak into subsequent cells.
+    cell_scopes: Vec<(Location, Arc<Styles>, RealizedStyleSnapshot)>,
+    /// Most recently opened `TableCell`/`GridCell` waiting for its immediate leading
+    /// `SCOPE_STYLES_LABEL` marker (which Typst inserts inside `layout_fragment` right after
+    /// `layout_cell` prepends `Tag::Start(TableCell)`).
+    pending_cell_style: Option<Location>,
+    /// Cell locations that may still receive their leading `SCOPE_STYLES_LABEL` as `parent_stack.last()`
+    /// inside a multi-frame split `FrameParent` group.
+    awaiting_cell_scope: HashSet<u128>,
 }
 
 impl StoreBuilder {
@@ -232,11 +245,35 @@ impl StoreBuilder {
                             self.active_style =
                                 RealizedStyleSnapshot::from_chain(StyleChain::new(arc.as_ref()));
                             self.active_styles = arc;
+                            let cell_loc_opt = self.pending_cell_style.take().or_else(|| {
+                                self.parent_stack
+                                    .last()
+                                    .copied()
+                                    .filter(|l| self.awaiting_cell_scope.contains(&l.hash()))
+                            });
+                            if let Some(cell_loc) = cell_loc_opt {
+                                self.awaiting_cell_scope.remove(&cell_loc.hash());
+                                if let Some(rec) = self.records.get_mut(&cell_loc.hash()) {
+                                    rec.styles = Arc::clone(&self.active_styles);
+                                    rec.style = self.active_style.clone();
+                                }
+                            }
                         }
                         continue;
                     }
 
                     if let Some(loc) = elem.location() {
+                        if elem.is::<TableCell>() || elem.is::<GridCell>() {
+                            self.cell_scopes.push((
+                                loc,
+                                Arc::clone(&self.active_styles),
+                                self.active_style.clone(),
+                            ));
+                            self.pending_cell_style = Some(loc);
+                            self.awaiting_cell_scope.insert(loc.hash());
+                        } else {
+                            self.pending_cell_style = None;
+                        }
                         let parent = self.parent_stack.last().copied().filter(|&p| p != loc);
                         self.records.entry(loc.hash()).or_insert_with(|| RealizedNodeRecord {
                             location: loc,
@@ -252,6 +289,18 @@ impl StoreBuilder {
                     if let Some(pos) = self.parent_stack.iter().rposition(|&open| open == *loc) {
                         // Only pop `loc` itself so overlapping inline tags remain properly tracked.
                         self.parent_stack.remove(pos);
+                    }
+                    if self.pending_cell_style == Some(*loc) {
+                        self.pending_cell_style = None;
+                    }
+                    if let Some(pos) = self
+                        .cell_scopes
+                        .iter()
+                        .rposition(|(cloc, _, _)| cloc == loc)
+                    {
+                        let (_, saved_styles, saved_style) = self.cell_scopes.remove(pos);
+                        self.active_styles = saved_styles;
+                        self.active_style = saved_style;
                     }
                 }
                 FrameItem::Group(group) => {

@@ -26,7 +26,7 @@ impl<'a> ExtractorContext<'a> {
                     continue;
                 }
             }
-            self.collect_outline_entries(child, &mut entries);
+            self.collect_outline_entries_with_offset(child, 0.0, &mut entries);
         }
 
         BlockNode::Outline { title, entries }
@@ -37,8 +37,44 @@ impl<'a> ExtractorContext<'a> {
         node: &TreeNode,
         out: &mut Vec<OutlineEntryIr>,
     ) {
+        self.collect_outline_entries_with_offset(node, 0.0, out);
+    }
+
+    fn min_leaf_text_x(nodes: &[TreeNode], group_offset_x: f64) -> Option<f64> {
+        let mut min_x: Option<f64> = None;
+        for node in nodes {
+            let candidate = match node {
+                TreeNode::Text { text, pos, .. } if !text.text.trim().is_empty() => {
+                    Some(group_offset_x + pos.x.to_pt())
+                }
+                TreeNode::Group { pos, children, .. } => {
+                    Self::min_leaf_text_x(children, group_offset_x + pos.x.to_pt())
+                }
+                TreeNode::Element { children, .. } => {
+                    Self::min_leaf_text_x(children, group_offset_x)
+                }
+                _ => None,
+            };
+            if let Some(x) = candidate {
+                min_x = Some(min_x.map_or(x, |m| m.min(x)));
+            }
+        }
+        min_x
+    }
+
+    fn collect_outline_entries_with_offset(
+        &mut self,
+        node: &TreeNode,
+        group_offset_x: f64,
+        out: &mut Vec<OutlineEntryIr>,
+    ) {
         match node {
-            TreeNode::Element { elem, children, .. } => {
+            TreeNode::Element {
+                elem,
+                loc,
+                children,
+                ..
+            } => {
                 if let Some(entry) = elem.to_packed::<OutlineEntry>() {
                     let level = entry.level.get();
                     let target_loc = entry.element_location().ok();
@@ -172,6 +208,43 @@ impl<'a> ExtractorContext<'a> {
                     title_inlines.extend(body_inlines);
                     ir::coalesce_adjacent_text_runs(&mut title_inlines);
 
+                    let left_origin = self
+                        .scope
+                        .active_group_bounds_pt
+                        .map(|(l, _)| l)
+                        .unwrap_or(self.layout.content_left_pt);
+                    let indent_pt = Self::min_leaf_text_x(&before_repeat, group_offset_x).map(
+                        |first_x| {
+                            let base_x = if first_x < left_origin - 8.0 {
+                                0.0
+                            } else {
+                                left_origin
+                            };
+                            let raw = (first_x - base_x).max(0.0);
+                            if raw < 1.0 { 0.0 } else { raw }
+                        },
+                    );
+
+                    let chain = self.scoped_style_chain(Some(*loc));
+                    let default_font_pt = Self::resolve_length_pt(
+                        chain.get(typst::text::TextElem::size).0,
+                        11.0,
+                    );
+                    let base_font_pt =
+                        ir::dominant_inline_font_size_pt(&title_inlines, default_font_pt)
+                            .max(6.0);
+                    let par_em_pt = if base_font_pt >= 15.0 {
+                        default_font_pt
+                    } else {
+                        base_font_pt
+                    };
+                    let line_leading_pt = Self::resolve_length_pt(
+                        chain.get(typst::model::ParElem::leading),
+                        par_em_pt,
+                    );
+                    let line_step_pt =
+                        Self::explicit_text_edge_line_step_pt(chain, par_em_pt, line_leading_pt);
+
                     out.push(OutlineEntryIr {
                         level,
                         prefix: prefix_str,
@@ -179,16 +252,20 @@ impl<'a> ExtractorContext<'a> {
                         page,
                         page_inlines,
                         target_bookmark,
+                        indent_pt,
+                        line_spacing_pt: Some(line_leading_pt),
+                        line_step_pt,
                     });
                     return;
                 }
                 for child in children {
-                    self.collect_outline_entries(child, out);
+                    self.collect_outline_entries_with_offset(child, group_offset_x, out);
                 }
             }
-            TreeNode::Group { children, .. } => {
+            TreeNode::Group { pos, children, .. } => {
+                let next_x = group_offset_x + pos.x.to_pt();
                 for child in children {
-                    self.collect_outline_entries(child, out);
+                    self.collect_outline_entries_with_offset(child, next_x, out);
                 }
             }
             _ => {}
@@ -590,5 +667,53 @@ impl<'a> ExtractorContext<'a> {
                 _ => break,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn outline_entries_preserve_par_leading_and_measured_indents() {
+        let src = r#"
+#set page(width: 450pt, height: 600pt, margin: 50pt)
+#set text(size: 12pt, top-edge: 0.86em, bottom-edge: 0.14em)
+#set par(leading: 0.77em)
+#set heading(numbering: "1.1")
+#outline(indent: 1.5em)
+= Chapter One
+== Section One
+=== Subsection One
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let entries = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Outline { entries, .. } => Some(entries),
+                _ => None,
+            })
+            .expect("expected Outline block");
+        assert_eq!(entries.len(), 3);
+        let ls0 = entries[0].line_spacing_pt.expect("expected line_spacing_pt");
+        assert!(
+            (ls0 - 9.24).abs() < 0.2,
+            "0.77em at 12pt must be ~9.24pt, got {ls0}"
+        );
+        let step0 = entries[0].line_step_pt.expect("expected explicit line_step_pt");
+        assert!(
+            (step0 - 19.56).abs() < 0.2,
+            "0.86em + 0.77em at 12pt must be ~19.56pt, got {step0}"
+        );
+        let i0 = entries[0].indent_pt.expect("indent 0");
+        let i1 = entries[1].indent_pt.expect("indent 1");
+        let i2 = entries[2].indent_pt.expect("indent 2");
+        assert!(i0 < 1.0 && i1 > i0 + 10.0 && i2 > i1 + 10.0, "got indents ({i0}, {i1}, {i2})");
     }
 }

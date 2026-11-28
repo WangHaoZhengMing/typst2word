@@ -39,6 +39,9 @@ impl<'a> DocxWriter<'a> {
                     word_construct::model::FieldKindIr::PageRef { bookmark } => {
                         format!("PAGEREF {bookmark}")
                     }
+                    word_construct::model::FieldKindIr::StyleRef { target } => {
+                        format!("STYLEREF {target}")
+                    }
                 };
                 if let Some(format) = format {
                     let _ = write!(instruction, " \\* {format}");
@@ -157,6 +160,7 @@ impl<'a> DocxWriter<'a> {
                         body: Vec::new(),
                         align: word_construct::model::HAlignIr::Left,
                         placed_offset_pt: None,
+                        placed_page_relative: false,
                         baseline_shift_pt: None,
                     };
                     out.push_str(&shape_to_drawingml_run(self, &spacer));

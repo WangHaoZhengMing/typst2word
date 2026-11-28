@@ -4,7 +4,9 @@ use crate::drawingml::geometry::build_cust_geom_xml;
 use crate::drawingml::line::build_ln_xml;
 use crate::drawingml::textbox::render_textbox_blocks_with_first_override;
 use crate::writer::DocxWriter;
-use word_construct::model::{BlockNode, CurveSegmentIr, ShapeIr, ShapeKindIr};
+use word_construct::model::{
+    BlockNode, CurveSegmentIr, InlineNode, ShapeIr, ShapeKindIr, SidesPtIr,
+};
 use word_construct::shape::SolvedShapeGeometry;
 use word_construct::units::pt_to_emu;
 
@@ -29,7 +31,36 @@ fn shape_to_drawingml_run_inner(
 ) -> String {
     let solved = writer.doc.resolve_shape_geometry(shape, is_inline);
     let draw_id = writer.alloc_drawing_id();
-    let (w_pt, h_pt) = effective_shape_dimensions(shape);
+    let (orig_w_pt, orig_h_pt) = effective_shape_dimensions(shape);
+    let ins = solved.body_inset_pt;
+    let min_table_w_pt = shape
+        .body
+        .iter()
+        .filter_map(|b| match b {
+            BlockNode::Table(tbl) => Some(tbl.total_width_pt()),
+            _ => None,
+        })
+        .fold(0.0_f64, f64::max);
+    let mut w_pt = orig_w_pt;
+    if min_table_w_pt > 0.0 {
+        w_pt = w_pt.max(min_table_w_pt + ins.left.max(0.0) + ins.right.max(0.0) + 2.0);
+    }
+    let min_body_h_pt = if shape.body.is_empty() {
+        0.0
+    } else {
+        estimate_textbox_min_height_pt(writer, shape, w_pt, ins)
+    };
+    let is_borderless = shape.fill.is_none()
+        && shape.stroke.is_none()
+        && !shape.borders.has_any();
+    let has_nested_table = min_table_w_pt > 0.0;
+    let use_autofit =
+        !shape.body.is_empty() && (has_nested_table || is_borderless || orig_h_pt <= min_body_h_pt + 4.0);
+    let h_pt = if !shape.body.is_empty() && !use_autofit {
+        orig_h_pt.max(min_body_h_pt)
+    } else {
+        orig_h_pt
+    };
     let cx = pt_to_emu(w_pt * shape.scale_x.abs().max(0.05)).max(12700);
     let cy = pt_to_emu(h_pt * shape.scale_y.abs().max(0.05)).max(12700);
 
@@ -58,8 +89,19 @@ fn shape_to_drawingml_run_inner(
     );
 
     if let Some((dx_pt, dy_pt)) = shape.placed_offset_pt {
-        let dx_emu = pt_to_emu(dx_pt);
+        let extra_w = (w_pt - orig_w_pt).max(0.0);
+        let eff_dx_pt = if extra_w > 0.1 {
+            (dx_pt - 0.5 * extra_w).max(0.0)
+        } else {
+            dx_pt
+        };
+        let dx_emu = pt_to_emu(eff_dx_pt);
         let dy_emu = pt_to_emu(dy_pt);
+        let (rel_h, rel_v) = if shape.placed_page_relative {
+            ("page", "page")
+        } else {
+            ("column", "paragraph")
+        };
         return format!(
             concat!(
                 r#"<w:r>"#,
@@ -71,8 +113,8 @@ fn shape_to_drawingml_run_inner(
                 r#"xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" "#,
                 r#"xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">"#,
                 r#"<wp:simplePos x="0" y="0"/>"#,
-                r#"<wp:positionH relativeFrom="column"><wp:posOffset>{dx_emu}</wp:posOffset></wp:positionH>"#,
-                r#"<wp:positionV relativeFrom="paragraph"><wp:posOffset>{dy_emu}</wp:posOffset></wp:positionV>"#,
+                r#"<wp:positionH relativeFrom="{rel_h}"><wp:posOffset>{dx_emu}</wp:posOffset></wp:positionH>"#,
+                r#"<wp:positionV relativeFrom="{rel_v}"><wp:posOffset>{dy_emu}</wp:posOffset></wp:positionV>"#,
                 r#"<wp:extent cx="{cx}" cy="{cy}"/>"#,
                 r#"<wp:effectExtent l="{pad}" t="{pad}" r="{pad}" b="{pad}"/>"#,
                 r#"<wp:wrapNone/>"#,
@@ -87,6 +129,8 @@ fn shape_to_drawingml_run_inner(
                 r#"</w:drawing>"#,
                 r#"</w:r>"#
             ),
+            rel_h = rel_h,
+            rel_v = rel_v,
             dx_emu = dx_emu,
             dy_emu = dy_emu,
             cx = cx,
@@ -283,7 +327,13 @@ pub(crate) fn build_wsp_xml(
         } else {
             "square"
         };
-        let autofit_xml = if has_nested_table {
+        let is_borderless = shape.fill.is_none()
+            && shape.stroke.is_none()
+            && !shape.borders.has_any();
+        let cur_w_pt = (cx as f64 / 12700.0).max(24.0);
+        let cur_h_pt = cy as f64 / 12700.0;
+        let min_body_h_pt = estimate_textbox_min_height_pt(writer, shape, cur_w_pt, ins);
+        let autofit_xml = if has_nested_table || is_borderless || cur_h_pt <= min_body_h_pt + 4.0 {
             "<a:spAutoFit/>"
         } else {
             "<a:noAutofit/>"
@@ -338,4 +388,88 @@ pub(crate) fn build_wsp_xml(
         ln = ln_xml,
         body = txbx_and_body_pr,
     )
+}
+
+fn estimate_textbox_min_height_pt(
+    writer: &DocxWriter<'_>,
+    shape: &ShapeIr,
+    box_w_pt: f64,
+    ins: SidesPtIr,
+) -> f64 {
+    let avail_w = (box_w_pt - ins.left.max(0.0) - ins.right.max(0.0) - 2.0).max(24.0);
+    let metrics = word_construct::WordFontMetricsProvider::new();
+    let mut body_h = ins.top.max(0.0) + ins.bottom.max(0.0);
+    for block in &shape.body {
+        body_h += match block {
+            BlockNode::Paragraph {
+                id, content, style, ..
+            } => {
+                let sz = word_construct::model::dominant_inline_font_size_pt(
+                    content,
+                    style.resolved_font_size_pt.unwrap_or(11.0),
+                )
+                .max(6.0);
+                let line_dxa = writer
+                    .doc
+                    .resolve_paragraph_line_dxa(*id, content, style.line_spacing_pt)
+                    .max(240);
+                let line_h = sz * 1.30 * (line_dxa as f64 / 240.0);
+                let explicit_breaks = content
+                    .iter()
+                    .filter(|inl| matches!(inl, InlineNode::LineBreak))
+                    .count();
+                let adv_pt = estimate_textbox_inlines_advance_pt(content, sz, &metrics);
+                let wrap_lines = ((adv_pt / avail_w).ceil() as usize).max(1);
+                let lines_cnt = wrap_lines.max(explicit_breaks + 1) as f64;
+                lines_cnt * line_h + style.space_after_pt.max(0.0)
+            }
+            BlockNode::Heading { content, .. } | BlockNode::Title { content, .. } => {
+                let sz =
+                    word_construct::model::dominant_inline_font_size_pt(content, 14.0).max(6.0);
+                sz * 1.35 + 4.0
+            }
+            BlockNode::CodeBlock { id, lines, .. } => {
+                let (line_dxa, _) = writer.doc.resolve_code_block_line_spacing(*id, lines);
+                let sz = lines
+                    .iter()
+                    .flatten()
+                    .find_map(|r| r.font_size_pt)
+                    .unwrap_or(9.6);
+                let line_h = sz * 1.25 * (line_dxa.max(200) as f64 / 240.0);
+                (lines.len().max(1) as f64) * line_h
+            }
+            BlockNode::Table(tbl) => tbl
+                .rows
+                .iter()
+                .map(|r| r.height_pt.unwrap_or(16.0))
+                .sum::<f64>(),
+            _ => 14.0,
+        };
+    }
+    body_h
+}
+
+fn estimate_textbox_inlines_advance_pt(
+    inlines: &[InlineNode],
+    default_sz: f64,
+    metrics: &word_construct::WordFontMetricsProvider,
+) -> f64 {
+    let mut sum = 0.0_f64;
+    for inl in inlines {
+        match inl {
+            InlineNode::Text(r) => {
+                let sz = r.font_size_pt.unwrap_or(default_sz);
+                sum += metrics.text_advance_pt(r.font_family.as_deref(), None, sz, r.bold, &r.text);
+            }
+            InlineNode::HorizontalSpace { width_pt, .. } => sum += *width_pt,
+            InlineNode::Link { content, .. }
+            | InlineNode::Ref { content, .. }
+            | InlineNode::Citation { content, .. }
+            | InlineNode::Field { content, .. } => {
+                sum += estimate_textbox_inlines_advance_pt(content, default_sz, metrics);
+            }
+            _ => {}
+        }
+    }
+    sum
 }

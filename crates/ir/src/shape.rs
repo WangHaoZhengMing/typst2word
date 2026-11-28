@@ -27,6 +27,10 @@ pub struct ShapeIr {
     pub align: HAlignIr,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placed_offset_pt: Option<(f64, f64)>,
+    /// When `true` alongside `placed_offset_pt`, anchor coordinates are relative to the physical
+    /// page origin (`relativeFrom="page"`) rather than the enclosing flow column/paragraph.
+    #[serde(default)]
+    pub placed_page_relative: bool,
     /// Semantic vertical baseline shift (`#box(baseline: ...)` in `pt`; positive shifts the box downward).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_shift_pt: Option<f64>,

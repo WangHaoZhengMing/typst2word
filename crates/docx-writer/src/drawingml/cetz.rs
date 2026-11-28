@@ -44,6 +44,7 @@ pub(crate) fn cetz_canvas_to_drawingml_run(
             body: Vec::new(),
             align: HAlignIr::Left,
             placed_offset_pt: None,
+            placed_page_relative: false,
             baseline_shift_pt: None,
         };
         children_xml.push_str(&build_wsp_xml(writer, &bg_shape, Some((0, 0)), cx, cy, None));
@@ -83,6 +84,7 @@ pub(crate) fn cetz_canvas_to_drawingml_run(
             body: Vec::new(),
             align: HAlignIr::Left,
             placed_offset_pt: None,
+            placed_page_relative: false,
             baseline_shift_pt: None,
         };
         children_xml.push_str(&build_wsp_xml(
@@ -253,7 +255,7 @@ pub(crate) fn build_cetz_label_wsp(
             r#"</wps:spPr>"#,
             r#"<wps:txbx><w:txbxContent>{para}</w:txbxContent></wps:txbx>"#,
             r#"<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t">"#,
-            r#"<a:noAutofit/>"#,
+            r#"<a:spAutoFit/>"#,
             r#"</wps:bodyPr>"#,
             r#"</wps:wsp>"#
         ),

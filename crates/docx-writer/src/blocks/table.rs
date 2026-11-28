@@ -110,6 +110,7 @@ impl<'a> DocxWriter<'a> {
                         cell,
                         vmerge,
                         width_dxa,
+                        valign,
                     } => (
                         cell.colspan,
                         *width_dxa,
@@ -117,7 +118,7 @@ impl<'a> DocxWriter<'a> {
                         &cell.borders,
                         cell.fill.as_deref(),
                         cell.inset,
-                        cell.valign,
+                        *valign,
                         cell.blocks.as_slice(),
                     ),
                     TableCellSlotConstruct::VMergeContinue {
@@ -174,13 +175,15 @@ impl<'a> DocxWriter<'a> {
 
                 // Cell padding / margins
                 let cell_role = resolve_table_cell_role(table_kind, blocks);
-                let margins = word_construct::WordCellMarginsDxa::solve_for_row(
+                let margins = word_construct::WordCellMarginsDxa::solve_for_row_with_valign(
                     inset.top,
                     inset.bottom,
                     inset.left,
                     inset.right,
                     cell_role,
                     row_construct.is_exact_height,
+                    row_construct.min_height_dxa.is_some(),
+                    valign,
                     row_idx + 1 == table.rows.len(),
                 );
                 crate::xml_helpers::write_tc_mar(margins, out);
@@ -270,6 +273,7 @@ impl<'a> DocxWriter<'a> {
                 if table_kind == TableKindIr::SemanticTable
                     && zero_vertical_inset
                     && style.line_spacing_pt.is_none()
+                    && word_construct::model::dominant_inline_font_size_pt(content, 11.0) < 12.0
                 {
                     cell_style.line_spacing_pt = Some(0.0);
                 }

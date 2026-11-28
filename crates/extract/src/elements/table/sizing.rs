@@ -1,5 +1,6 @@
 //! Column width and row height solver for `TableElem` and `GridElem`.
 
+use typst::introspection::Location;
 use typst::layout::Sizing;
 use typst::layout::grid::resolve::CellGrid;
 
@@ -19,6 +20,7 @@ impl<'a> ExtractorContext<'a> {
         &self,
         grid: &CellGrid,
         cell_nodes_map: &CellNodeMap,
+        table_loc: Option<Location>,
         is_semantic_table: bool,
         avail_w_pt: f64,
         base_font_pt: f64,
@@ -33,15 +35,30 @@ impl<'a> ExtractorContext<'a> {
         let mut col_fr = vec![0.0_f64; num_cols];
         let mut row_heights_pt = vec![0.0_f64; num_rows];
         let mut row_has_explicit_height = vec![false; num_rows];
+        let mut measured_row_csize_y = vec![0.0_f64; num_rows];
+        let mut row_font_pt: Vec<Option<f64>> = vec![None; num_rows];
         let mut any_non_left_col = false;
 
         let has_fr_col = grid.cols.iter().any(|c| matches!(c, Sizing::Fr(_)));
 
-        for (&(cx, cy), (cell_elem, cnodes, csize)) in cell_nodes_map {
+        for (&(cx, cy), (cell_elem, cell_loc, cnodes, csize)) in cell_nodes_map {
             let colspan = Self::get_cell_colspan(cell_elem);
             let rowspan = Self::get_cell_rowspan(cell_elem);
             let (bbox_x, _, bbox_w, bbox_h) = Self::estimate_nodes_bbox(cnodes);
-            let (ins, ha, _, _) = Self::extract_cell_props(cell_elem, false, is_semantic_table);
+            let (ins, ha, _, _) =
+                self.extract_cell_props(cell_elem, *cell_loc, table_loc, false, is_semantic_table);
+            if cy < num_rows && row_font_pt[cy].is_none() {
+                let chain = if self.compiled.semantics.get(*cell_loc).is_some() {
+                    self.scoped_style_chain(Some(*cell_loc))
+                } else {
+                    self.scoped_style_chain(table_loc)
+                };
+                let sz = Self::resolve_length_pt(
+                    chain.get(typst::text::TextElem::size).0,
+                    base_font_pt,
+                );
+                row_font_pt[cy] = Some(sz);
+            }
             if matches!(ha, ir::HAlignIr::Center | ir::HAlignIr::Right) {
                 any_non_left_col = true;
             }
@@ -53,10 +70,10 @@ impl<'a> ExtractorContext<'a> {
                 };
                 let extra = if has_fr_col {
                     5.0 + list_pad
-                } else if bbox_w > 45.0 {
-                    6.0
+                } else if list_pad > 0.0 {
+                    list_pad + 3.5
                 } else if bbox_w > 11.0 {
-                    3.5
+                    1.0
                 } else {
                     0.5
                 };
@@ -67,7 +84,14 @@ impl<'a> ExtractorContext<'a> {
                 6.0
             };
             let content_w = bbox_w + pad_w;
-            let w_pt = csize.x.to_pt().max(content_w);
+            let w_pt = if is_semantic_table
+                && !Self::nodes_contain_list(cnodes)
+                && csize.x.to_pt() > bbox_w + 0.5
+            {
+                csize.x.to_pt()
+            } else {
+                csize.x.to_pt().max(content_w)
+            };
             let h_pt = csize.y.to_pt().max(bbox_h + 8.0);
             if colspan == 1 && cx < num_cols {
                 natural_col_w[cx] = natural_col_w[cx].max(w_pt);
@@ -78,6 +102,7 @@ impl<'a> ExtractorContext<'a> {
             }
             if rowspan == 1 && cy < num_rows && !row_has_explicit_height[cy] {
                 row_heights_pt[cy] = row_heights_pt[cy].max(h_pt);
+                measured_row_csize_y[cy] = measured_row_csize_y[cy].max(csize.y.to_pt());
             }
         }
 
@@ -219,7 +244,12 @@ impl<'a> ExtractorContext<'a> {
         for y in 0..num_rows {
             let raw_y = y * factor;
             if let Some(Sizing::Rel(rel)) = grid.rows.get(raw_y) {
-                let abs_pt = Self::resolve_length_pt(rel.abs, base_font_pt);
+                let em_font_pt = row_font_pt[y].unwrap_or(base_font_pt);
+                let abs_pt = if rel.abs.em.get().abs() > 1e-6 && measured_row_csize_y[y] > 1.0 {
+                    measured_row_csize_y[y]
+                } else {
+                    Self::resolve_length_pt(rel.abs, em_font_pt)
+                };
                 if abs_pt > 1.0 && rel.rel.is_zero() {
                     row_heights_pt[y] = abs_pt;
                     row_has_explicit_height[y] = true;

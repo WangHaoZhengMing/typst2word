@@ -87,6 +87,7 @@ impl<'a> ExtractorContext<'a> {
             alt,
             align,
             placed_offset_pt: None,
+            placed_page_relative: false,
         })
     }
 }

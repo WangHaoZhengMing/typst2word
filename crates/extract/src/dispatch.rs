@@ -14,7 +14,7 @@ use typst::layout::{
 use typst::math::EquationElem;
 use typst::model::{
     BibliographyElem, EnumElem, FigureElem, FootnoteEntry, HeadingElem, ListElem, OutlineElem,
-    ParElem, QuoteElem, TableElem, TermsElem, TitleElem,
+    OutlineEntry, ParElem, QuoteElem, TableElem, TermsElem, TitleElem,
 };
 use typst::pdf::{ArtifactElem, ArtifactKind, PdfMarkerTag};
 use typst::text::{RawElem, RawLine};
@@ -273,10 +273,35 @@ impl<'a> ExtractorContext<'a> {
             return;
         }
 
-        // 15. Outline (`OutlineElem`) & Bibliography (`BibliographyElem`).
+        // 15. Outline (`OutlineElem`, orphaned `OutlineEntry`) & Bibliography (`BibliographyElem`).
         if elem.is::<OutlineElem>() {
             let outline_block = self.extract_outline(children);
             blocks.push(outline_block);
+            return;
+        }
+        if elem.is::<OutlineEntry>() {
+            let mut entries = Vec::new();
+            let synthetic_node = TreeNode::Element {
+                elem: elem.clone(),
+                loc,
+                pos,
+                children: children.to_vec(),
+            };
+            self.collect_outline_entries(&synthetic_node, &mut entries);
+            if !entries.is_empty() {
+                if let Some(BlockNode::Outline {
+                    entries: prev_entries,
+                    ..
+                }) = blocks.last_mut()
+                {
+                    prev_entries.extend(entries);
+                } else {
+                    blocks.push(BlockNode::Outline {
+                        title: None,
+                        entries,
+                    });
+                }
+            }
             return;
         }
         if elem.is::<BibliographyElem>() {
@@ -343,5 +368,65 @@ impl<'a> ExtractorContext<'a> {
             list_level,
             inherited_align,
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{CompiledTypstDocument, TypstWorld};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn outline_with_repeat_dot_leader_across_pages_emits_no_unsupported_blocks() {
+        let mut src = String::from(
+            r#"
+#set page(paper: "a4", margin: 72pt)
+#show outline.entry: it => link(
+  it.element.location(),
+  it.indented(
+    it.prefix(),
+    [#it.body() #box(width: 1fr, repeat([.])) #it.page()],
+  ),
+)
+#outline(title: [Contents])
+#pagebreak()
+"#,
+        );
+        // Emit enough headings so the outline itself spans > 1 page.
+        for i in 1..=65 {
+            src.push_str(&format!("= Section {i}\nBody {i}.\n"));
+        }
+
+        let world = TypstWorld::from_str(&src, None);
+        let compiled = CompiledTypstDocument::compile(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+
+        assert!(
+            doc.report.unsupported_elements.is_empty(),
+            "outline repeat must not emit unsupported elements: {:?}",
+            doc.report.unsupported_elements
+        );
+        let has_unsupported_block = doc
+            .blocks
+            .iter()
+            .chain(doc.sections.iter().flat_map(|s| s.blocks.iter()))
+            .any(|b| matches!(b, BlockNode::UnsupportedBlock(_)));
+        assert!(
+            !has_unsupported_block,
+            "multi-page outline must not produce UnsupportedBlock"
+        );
+
+        let entry_count: usize = doc
+            .blocks
+            .iter()
+            .chain(doc.sections.iter().flat_map(|s| s.blocks.iter()))
+            .filter_map(|b| match b {
+                BlockNode::Outline { entries, .. } => Some(entries.len()),
+                _ => None,
+            })
+            .sum();
+        assert_eq!(entry_count, 65, "all 65 outline entries must be extracted");
     }
 }
