@@ -1,9 +1,4 @@
 //! Word Table & Cell Construct (`<w:tbl>`, `<w:tr>`, `<w:tc>`).
-//!
-//! Solves table indentation, column widths, row splitting policy (`RowSplitPolicy`),
-//! Word `<w:vMerge/>` (`VMergeState`) and `<w:gridSpan/>` slot expansion (`TableCellSlotConstruct`),
-//! `<w:tcMar>` cell padding via [`crate::WordCellMarginsDxa`], cell-internal
-//! paragraph style overrides, and child table width/indent adjustments inside list items.
 
 use crate::TableCellRole;
 use crate::objects::paragraph::content_has_cjk_chars;
@@ -23,14 +18,12 @@ pub enum VMergeState {
 /// Solved `<w:tc>` slot in a Word table row (`Primary` cell or `VMergeContinue` placeholder).
 #[derive(Debug, Clone)]
 pub enum TableCellSlotConstruct<'a> {
-    /// Primary Typst cell starting at `(cell.x, cell.y)`.
     Primary {
         cell: &'a TableCellIr,
         vmerge: Option<VMergeState>,
         width_dxa: i64,
         valign: VAlignIr,
     },
-    /// Word `<w:vMerge/>` continuation placeholder for a cell spanning from an earlier row.
     VMergeContinue {
         x: usize,
         colspan: usize,
@@ -45,29 +38,21 @@ pub enum TableCellSlotConstruct<'a> {
 /// Exhaustive table width specification for `<w:tblW>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableWidthConstruct {
-    /// Exact width in `dxa` (`<w:tblW w:w="{0}" w:type="dxa"/>`).
     ExactDxa(i64),
-    /// 100% page width (`<w:tblW w:w="5000" w:type="pct"/>`).
     FullWidthPct5000,
 }
 
 /// Exhaustive Word `<w:tblLayout>` mode derived from [`TableKindIr`] and [`ir::TableColTrackIr`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TableLayoutMode {
-    /// `<w:tblLayout w:type="fixed"/>` — grids, styled containers, or tables with any explicit
-    /// `Fixed`/`Fraction` column tracks.
     Fixed,
-    /// `<w:tblLayout w:type="autofit"/>` — semantic tables whose columns are all `Auto`, allowing
-    /// Word graceful overflow protection on top of our solved `<w:tcW>` widths.
     Autofit,
 }
 
 /// Exhaustive row split policy for `<w:trPr>`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowSplitPolicy {
-    /// Omit `<w:cantSplit/>` so multi-block or styled-container rows can break across pages.
     AllowSplit,
-    /// Emit `<w:cantSplit/>` to prevent splitting the row across a page boundary.
     CantSplit,
 }
 
@@ -98,14 +83,15 @@ pub struct TableConstruct<'a> {
 impl<'a> TableConstruct<'a> {
     pub fn solve(table: &'a TableIr) -> Self {
         let kind = table.kind;
-
-        // With `compatibilityMode=15` in `word/settings.xml`, Word aligns the leading
-        // edge of `<w:tbl>` directly at `margin_left + tblInd` without legacy cell-margin
-        // overhang, so `left_indent_pt` (including negative full-bleed `#pad(x: -2em)`) maps 1:1.
         let indent_dxa = (table.left_indent_pt.abs() > 0.5 && table.align == HAlignIr::Left)
             .then(|| pt_to_dxa(table.left_indent_pt));
 
-        let total_w_dxa: i64 = table.cols.iter().map(|c| pt_to_dxa(c.width_pt())).sum();
+        let grid_cols_dxa: Vec<i64> = table
+            .cols
+            .iter()
+            .map(|c| pt_to_dxa(c.width_pt()).max(144))
+            .collect();
+        let total_w_dxa: i64 = grid_cols_dxa.iter().sum();
         let width = if total_w_dxa > 0 {
             TableWidthConstruct::ExactDxa(total_w_dxa)
         } else {
@@ -122,12 +108,6 @@ impl<'a> TableConstruct<'a> {
             | TableKindIr::LayoutGrid
             | TableKindIr::StyledContainer => TableLayoutMode::Fixed,
         };
-
-        let grid_cols_dxa = table
-            .cols
-            .iter()
-            .map(|c| pt_to_dxa(c.width_pt()).max(144))
-            .collect();
 
         let num_cols = table
             .cols
@@ -165,9 +145,6 @@ impl<'a> TableConstruct<'a> {
                 let keep_rows_together = if kind == TableKindIr::StyledContainer {
                     num_rows == 2 && row_idx == 0 && row.cells.iter().all(|c| c.blocks.len() <= 1)
                 } else {
-                    // Only glue repeated header rows to the first data row; forcing `<w:keepNext/>`
-                    // across all data rows of `<= 15`-row tables/grids turns breakable multi-row
-                    // grids (e.g. 4-row multiple-choice `#grid`s) into unbreakable page blocks.
                     row.is_header && !next_row_is_complex_layout && row_idx + 1 < num_rows
                 };
                 let split_policy = if row.is_footer {
@@ -217,7 +194,7 @@ impl<'a> TableConstruct<'a> {
                     })
                 };
 
-                let cells = Self::expand_row_cell_slots(table, row_idx, num_cols);
+                let cells = Self::expand_row_cell_slots(table, row_idx, num_cols, &grid_cols_dxa);
 
                 TableRowConstruct {
                     split_policy,
@@ -246,21 +223,23 @@ impl<'a> TableConstruct<'a> {
         table: &'a TableIr,
         row_idx: usize,
         num_cols: usize,
+        grid_cols_dxa: &[i64],
     ) -> Vec<TableCellSlotConstruct<'a>> {
         let mut slots = Vec::new();
         let row = &table.rows[row_idx];
         let mut x = 0;
+        let span_width_dxa = |col_x: usize, span_cols: usize| -> i64 {
+            grid_cols_dxa
+                .iter()
+                .skip(col_x)
+                .take(span_cols)
+                .sum::<i64>()
+                .max(144)
+        };
         while x < num_cols {
             if let Some(cell) = row.cells.iter().find(|c| c.x == x) {
                 let span_cols = cell.colspan.max(1);
-                let cell_w_pt: f64 = table
-                    .cols
-                    .iter()
-                    .skip(x)
-                    .take(span_cols)
-                    .map(|c| c.width_pt())
-                    .sum();
-                let width_dxa = pt_to_dxa(cell_w_pt).max(144);
+                let width_dxa = span_width_dxa(x, span_cols);
                 let vmerge = (cell.rowspan > 1).then_some(VMergeState::Restart);
                 let valign = effective_table_cell_valign(table.kind, row.height_pt, cell);
                 slots.push(TableCellSlotConstruct::Primary {
@@ -273,7 +252,6 @@ impl<'a> TableConstruct<'a> {
                 continue;
             }
 
-            // Check if a cell from an earlier row `parent_y < row_idx` vertically spans `(x, row_idx)`.
             let mut found_vmerge_parent = None;
             for parent_y in (0..row_idx).rev() {
                 if let Some(parent_cell) = table.rows[parent_y].cells.iter().find(|c| {
@@ -286,14 +264,7 @@ impl<'a> TableConstruct<'a> {
 
             if let Some(parent_cell) = found_vmerge_parent {
                 let span_cols = parent_cell.colspan.max(1);
-                let cell_w_pt: f64 = table
-                    .cols
-                    .iter()
-                    .skip(x)
-                    .take(span_cols)
-                    .map(|c| c.width_pt())
-                    .sum();
-                let width_dxa = pt_to_dxa(cell_w_pt).max(144);
+                let width_dxa = span_width_dxa(x, span_cols);
                 slots.push(TableCellSlotConstruct::VMergeContinue {
                     x,
                     colspan: span_cols,
@@ -313,8 +284,7 @@ impl<'a> TableConstruct<'a> {
 }
 
 /// Promote symmetric-inset single-line cells inside an explicit-height `SemanticTable` row
-/// from `VAlignIr::Top` to `VAlignIr::Center` so Word centers Latin and CJK ink uniformly within
-/// the fixed `w:trHeight` band just as Typst's symmetric `5pt` top/bottom inset does.
+/// from `VAlignIr::Top` to `VAlignIr::Center`.
 pub fn effective_table_cell_valign(
     kind: TableKindIr,
     row_height_pt: Option<f64>,

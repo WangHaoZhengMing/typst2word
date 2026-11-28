@@ -220,11 +220,15 @@ impl<'a> ExtractorContext<'a> {
         for (pos, item) in flat_items {
             match item {
                 FrameItem::Tag(Tag::Start(elem, _flags)) => {
-                    // Consume internal style-scope tags (`__typst2word_page_styles` /
-                    // `__typst2word_scope`) without emitting `TreeNode::Element`s.
+                    // Consume internal style-scope and compiler-telemetry tags without emitting
+                    // `TreeNode::Element`s.
                     if elem
                         .label()
-                        .is_some_and(|l| RealizedSemanticStore::is_internal_style_label(l.resolve().as_str()))
+                        .is_some_and(|l| {
+                            let name = l.resolve();
+                            RealizedSemanticStore::is_internal_style_label(name.as_str())
+                                || RealizedSemanticStore::is_internal_telemetry_label(name.as_str())
+                        })
                     {
                         if let Some(loc) = elem.location() {
                             ignored_internal_locs.insert(loc);

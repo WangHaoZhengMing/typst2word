@@ -11,9 +11,10 @@ use typst::foundations::{
 };
 use typst::introspection::{Locatable, Location, SplitLocator, Tag, TagElem, TagFlags, Tagged};
 use typst::layout::{
-    AlignElem, BlockBody, BlockElem, BoxElem, ColbreakElem, ColumnsElem, HideElem, MoveElem,
-    PadElem, RepeatElem, RotateElem, ScaleElem, SkewElem, StackChild, StackElem,
+    AlignElem, BlockBody, BlockElem, BoxElem, ColbreakElem, ColumnsElem, GridElem, HideElem,
+    MoveElem, PadElem, RepeatElem, RotateElem, ScaleElem, SkewElem, StackChild, StackElem,
 };
+use typst::model::TableElem;
 use typst::routines::{Arenas, FragmentKind, Pair, RealizationKind, Routines};
 use typst::syntax::{Span, VirtualRoot};
 use typst::text::LinebreakElem;
@@ -22,6 +23,7 @@ use typst::visualize::{
 };
 use typst_html::{FrameElem, HtmlElem};
 
+use super::grid_telemetry::{layout_grid_traced, layout_table_traced};
 use super::layout::{realize_document_pairs, realize_fragment_pairs};
 use super::par::realize_par_pairs;
 
@@ -33,13 +35,22 @@ pub(super) const INTERNAL_TAG_FLAGS: TagFlags = TagFlags {
 };
 
 /// Custom compiler routines that enrich `Target::Paged` realization with semantic tags
-/// for scoped styles, explicit breaks, containers, shapes, transforms, and unsupported
-/// elements (`html.elem`, `html.frame`).
+/// for scoped styles, explicit breaks, containers, shapes, transforms, exact table/grid
+/// geometry telemetry, and unsupported elements (`html.elem`, `html.frame`).
 pub static CUSTOM_ROUTINES: LazyLock<Routines> = LazyLock::new(|| Routines {
     rules: || {
         let mut rules = NativeRuleMap::new();
         typst_layout::register(&mut rules);
         typst_html::register(&mut rules);
+
+        // Wrap `TableElem` and `GridElem` `MultiLayouter`s to emit Typst's solved column X
+        // tracks, row Y tracks, and slice bounds inside non-interfering metadata tags.
+        rules.replace::<TableElem>(Target::Paged, |elem, _, _| {
+            Ok(BlockElem::multi_layouter(elem.clone(), layout_table_traced).pack())
+        });
+        rules.replace::<GridElem>(Target::Paged, |elem, _, _| {
+            Ok(BlockElem::multi_layouter(elem.clone(), layout_grid_traced).pack())
+        });
 
         // Register `HtmlElem` on `Target::Paged` so it is not silently dropped with a
         // warning during paged layout, allowing our extractor to see its `Tag::Start` /

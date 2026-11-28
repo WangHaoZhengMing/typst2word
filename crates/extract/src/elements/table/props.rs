@@ -9,20 +9,31 @@ use typst::layout::{AlignElem, Alignment, GridCell, GridElem, HAlignment, VAlign
 use typst::model::{EnumElem, ListElem, TableCell, TableElem};
 use typst::pdf::TableCellKind;
 
-use super::CellNodeMap;
+use super::{CellNodeEntry, CellNodeMap};
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{BordersIr, HAlignIr, SidesPtIr, VAlignIr};
 
+#[derive(Debug, Clone)]
+pub(super) struct ResolvedCellSpec {
+    pub(super) inset: SidesPtIr,
+    pub(super) halign: HAlignIr,
+    pub(super) valign: VAlignIr,
+    pub(super) borders: BordersIr,
+    pub(super) colspan: usize,
+    pub(super) rowspan: usize,
+    pub(super) is_header: bool,
+}
+
 impl<'a> ExtractorContext<'a> {
-    pub(crate) fn collect_table_cell_nodes(nodes: &[TreeNode], out: &mut CellNodeMap) {
+    pub(super) fn collect_table_cell_nodes(nodes: &[TreeNode], out: &mut CellNodeMap) {
         for node in nodes {
             match node {
                 TreeNode::Element {
                     elem,
                     loc,
+                    pos,
                     children,
-                    ..
                 } => {
                     if let Some(tc) = elem.to_packed::<TableCell>() {
                         if tc.is_repeated.get(StyleChain::default()) {
@@ -41,10 +52,16 @@ impl<'a> ExtractorContext<'a> {
                             }
                             let size = Self::find_group_size(children);
                             out.entry((x, y))
-                                .and_modify(|(_, _, existing_children, _)| {
-                                    existing_children.extend(children.iter().cloned());
+                                .and_modify(|existing| {
+                                    existing.children.extend(children.iter().cloned());
                                 })
-                                .or_insert_with(|| (elem.clone(), *loc, children.clone(), size));
+                                .or_insert_with(|| CellNodeEntry {
+                                    elem: elem.clone(),
+                                    loc: *loc,
+                                    pos: *pos,
+                                    children: children.clone(),
+                                    size,
+                                });
                         }
                         continue;
                     }
@@ -58,10 +75,16 @@ impl<'a> ExtractorContext<'a> {
                         ) {
                             let size = Self::find_group_size(children);
                             out.entry((x, y))
-                                .and_modify(|(_, _, existing_children, _)| {
-                                    existing_children.extend(children.iter().cloned());
+                                .and_modify(|existing| {
+                                    existing.children.extend(children.iter().cloned());
                                 })
-                                .or_insert_with(|| (elem.clone(), *loc, children.clone(), size));
+                                .or_insert_with(|| CellNodeEntry {
+                                    elem: elem.clone(),
+                                    loc: *loc,
+                                    pos: *pos,
+                                    children: children.clone(),
+                                    size,
+                                });
                         }
                         continue;
                     }
@@ -83,17 +106,15 @@ impl<'a> ExtractorContext<'a> {
                     {
                         let mut temp = HashMap::new();
                         Self::collect_table_cell_nodes(children, &mut temp);
-                        for ((x, y), (ce, cloc, cc, sz)) in temp {
-                            let final_sz = if sz.x.to_pt() > 0.0 {
-                                sz
-                            } else {
-                                group.frame.size()
-                            };
+                        for ((x, y), mut entry) in temp {
+                            if entry.size.x.to_pt() <= 0.0 {
+                                entry.size = group.frame.size();
+                            }
                             out.entry((x, y))
-                                .and_modify(|(_, _, existing_children, _)| {
-                                    existing_children.extend(cc.iter().cloned());
+                                .and_modify(|existing| {
+                                    existing.children.extend(entry.children.iter().cloned());
                                 })
-                                .or_insert((ce, cloc, cc, final_sz));
+                                .or_insert(entry);
                         }
                         continue;
                     }
@@ -268,6 +289,60 @@ impl<'a> ExtractorContext<'a> {
             _ => VAlignIr::Top,
         };
         (ha, va)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_cell_spec(
+        &self,
+        grid: &CellGrid,
+        resolved_cell: &Cell,
+        cell_entry: Option<&CellNodeEntry>,
+        table_loc: Option<Location>,
+        x: usize,
+        y: usize,
+        num_cols: usize,
+        num_rows: usize,
+        default_is_header: bool,
+        is_semantic_table: bool,
+    ) -> ResolvedCellSpec {
+        let colspan = resolved_cell.colspan.get();
+        let rowspan = resolved_cell.rowspan.get();
+        let borders = Self::extract_cell_borders(
+            grid,
+            resolved_cell,
+            x,
+            y,
+            colspan,
+            rowspan,
+            num_cols,
+            num_rows,
+            is_semantic_table,
+        );
+        let (inset, halign, valign, is_header) = if let Some(entry) = cell_entry {
+            self.extract_cell_props(
+                &entry.elem,
+                entry.loc,
+                table_loc,
+                default_is_header,
+                is_semantic_table,
+            )
+        } else {
+            let inset = if is_semantic_table {
+                SidesPtIr::default()
+            } else {
+                SidesPtIr::zero()
+            };
+            (inset, HAlignIr::Left, VAlignIr::Top, default_is_header)
+        };
+        ResolvedCellSpec {
+            inset,
+            halign,
+            valign,
+            borders,
+            colspan,
+            rowspan,
+            is_header,
+        }
     }
 
     pub(crate) fn extract_cell_props(

@@ -9,7 +9,7 @@ use super::CellNodeMap;
 use crate::ExtractorContext;
 use crate::color::paint_to_hex;
 use crate::frame_tree::TreeNode;
-use ir::{HAlignIr, SidesPtIr, TableCellIr, TableColTrackIr, TableKindIr, VAlignIr};
+use ir::{TableCellIr, TableColTrackIr, TableKindIr};
 
 impl<'a> ExtractorContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -34,7 +34,7 @@ impl<'a> ExtractorContext<'a> {
         let row_min_y = if !is_semantic_table && num_cols > 1 {
             (0..num_cols)
                 .filter_map(|cx| cell_nodes_map.get(&(cx, y)))
-                .filter_map(|(_, _, cnodes, _)| Self::first_figure_or_table_y(cnodes))
+                .filter_map(|entry| Self::first_figure_or_table_y(&entry.children))
                 .fold(f64::INFINITY, f64::min)
         } else {
             f64::INFINITY
@@ -48,35 +48,33 @@ impl<'a> ExtractorContext<'a> {
 
             match entry {
                 Entry::Cell(resolved_cell) => {
-                    let colspan = resolved_cell.colspan.get();
-                    let rowspan = resolved_cell.rowspan.get();
-
                     if let Some(Paint::Tiling(_)) = &resolved_cell.fill {
                         self.record_unsupported_paint("table.cell.fill", resolved_cell.body.span());
                     }
                     let fill = resolved_cell.fill.as_ref().and_then(paint_to_hex);
-                    let mut borders = Self::extract_cell_borders(
+                    let cell_entry = cell_nodes_map.get(&(x, y));
+                    let mut spec = self.resolve_cell_spec(
                         grid,
                         resolved_cell,
+                        cell_entry,
+                        table_loc,
                         x,
                         y,
-                        colspan,
-                        rowspan,
                         num_cols,
                         num_rows,
+                        is_header,
                         is_semantic_table,
                     );
+                    let colspan = spec.colspan;
+                    let rowspan = spec.rowspan;
 
                     let (inset, halign, valign, is_header_cell, cell_blocks) =
-                        if let Some((cell_elem, cell_loc, cnodes, _)) = cell_nodes_map.get(&(x, y))
-                        {
-                            let (mut ins, ha, va, ih) = self.extract_cell_props(
-                                cell_elem,
-                                *cell_loc,
-                                table_loc,
-                                is_header,
-                                is_semantic_table,
-                            );
+                        if let Some(entry) = cell_entry {
+                            let cnodes = &entry.children;
+                            let mut ins = spec.inset;
+                            let ha = spec.halign;
+                            let va = spec.valign;
+                            let ih = spec.is_header;
                             let mut blks = self.with_scope(|ctx| {
                                 let table_base_x = table_left_x;
                                 ctx.scope.container_inset_pt += ins.left + ins.right + 1.0;
@@ -113,7 +111,7 @@ impl<'a> ExtractorContext<'a> {
                             });
                             if !is_semantic_table
                                 && fill.is_none()
-                                && !borders.has_any()
+                                && !spec.borders.has_any()
                                 && blks.len() == 1
                             {
                                 if matches!(
@@ -127,7 +125,7 @@ impl<'a> ExtractorContext<'a> {
                                     let Some(ir::BlockNode::Container(inner)) = blks.pop() else {
                                         unreachable!()
                                     };
-                                    borders = inner.style.borders;
+                                    spec.borders = inner.style.borders;
                                     ins = inner.style.inset;
                                     blks = inner.body;
                                 } else if matches!(
@@ -145,7 +143,7 @@ impl<'a> ExtractorContext<'a> {
                                         unreachable!()
                                     };
                                     let inner_cell = inner.rows.remove(0).cells.remove(0);
-                                    borders = inner_cell.borders;
+                                    spec.borders = inner_cell.borders;
                                     ins = inner_cell.inset;
                                     blks = inner_cell.blocks;
                                     self.report.tables_count =
@@ -163,12 +161,7 @@ impl<'a> ExtractorContext<'a> {
                             }
                             (ins, ha, va, ih, blks)
                         } else {
-                            let ins = if is_semantic_table {
-                                SidesPtIr::default()
-                            } else {
-                                SidesPtIr::zero()
-                            };
-                            (ins, HAlignIr::Left, VAlignIr::Top, is_header, Vec::new())
+                            (spec.inset, spec.halign, spec.valign, spec.is_header, Vec::new())
                         };
 
                     row_cells.push(TableCellIr {
@@ -177,7 +170,7 @@ impl<'a> ExtractorContext<'a> {
                         colspan,
                         rowspan,
                         fill,
-                        borders,
+                        borders: spec.borders,
                         inset,
                         halign,
                         valign,

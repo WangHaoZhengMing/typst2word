@@ -7,11 +7,14 @@ use std::sync::Arc;
 
 use typst::foundations::{Smart, StyleChain, StyledElem, Styles, Target, TargetElem};
 use typst::introspection::{Location, Tag};
-use typst::layout::{BlockElem, Dir, Frame, FrameItem, GridCell, Length};
-use typst::model::{EnumElem, Linebreaks, ListElem, ParElem, TableCell};
+use typst::layout::{BlockElem, Dir, Frame, FrameItem, GridCell, GridElem, Length, Point};
+use typst::model::{EnumElem, Linebreaks, ListElem, ParElem, TableCell, TableElem};
 use typst::syntax::Span;
 use typst::text::{FontStyle, FontWeight, TextElem};
 use typst_layout::PagedDocument;
+
+use crate::compile::{GRID_SLICE_LABEL, GridTableGeometry};
+use crate::compile::grid_telemetry::parse_grid_slice_metadata;
 
 /// Internal label for document-root style markers.
 pub const PAGE_STYLES_LABEL: &str = "__typst2word_page_styles";
@@ -137,6 +140,7 @@ pub struct RealizedNodeRecord {
 #[derive(Debug, Clone)]
 pub struct RealizedSemanticStore {
     records: HashMap<u128, RealizedNodeRecord>,
+    grid_geometries: HashMap<u128, GridTableGeometry>,
     root_styles: Arc<Styles>,
     root_style: RealizedStyleSnapshot,
 }
@@ -151,20 +155,24 @@ impl RealizedSemanticStore {
 
         let mut builder = StoreBuilder {
             records: HashMap::new(),
+            grid_geometries: HashMap::new(),
             active_styles: Arc::clone(&root_styles),
             active_style: root_style.clone(),
             parent_stack: Vec::new(),
+            table_stack: Vec::new(),
+            known_tables: HashSet::new(),
             cell_scopes: Vec::new(),
             pending_cell_style: None,
             awaiting_cell_scope: HashSet::new(),
         };
 
-        for page in doc.pages() {
-            builder.visit_frame(&page.frame);
+        for (page_idx, page) in doc.pages().iter().enumerate() {
+            builder.visit_frame(page_idx, &page.frame, Point::zero());
         }
 
         Self {
             records: builder.records,
+            grid_geometries: builder.grid_geometries,
             root_styles,
             root_style,
         }
@@ -173,6 +181,16 @@ impl RealizedSemanticStore {
     /// Check whether an element label is an internal compiler style marker.
     pub fn is_internal_style_label(label: &str) -> bool {
         label == PAGE_STYLES_LABEL || label == SCOPE_STYLES_LABEL
+    }
+
+    /// Check whether an element label is an internal compiler telemetry marker.
+    pub fn is_internal_telemetry_label(label: &str) -> bool {
+        label == GRID_SLICE_LABEL
+    }
+
+    /// Look up captured Typst-solved table/grid geometry for `loc`.
+    pub fn grid_geometry(&self, loc: Option<Location>) -> Option<&GridTableGeometry> {
+        loc.and_then(|l| self.grid_geometries.get(&l.hash()))
     }
 
     /// Look up the realized record for `loc`.
@@ -216,9 +234,12 @@ impl RealizedSemanticStore {
 
 struct StoreBuilder {
     records: HashMap<u128, RealizedNodeRecord>,
+    grid_geometries: HashMap<u128, GridTableGeometry>,
     active_styles: Arc<Styles>,
     active_style: RealizedStyleSnapshot,
     parent_stack: Vec<Location>,
+    table_stack: Vec<Location>,
+    known_tables: HashSet<u128>,
     /// Saved outer `active_styles`/`active_style` pushed when entering a `TableCell` or `GridCell`
     /// so styles inside one flattened table cell never leak into subsequent cells.
     cell_scopes: Vec<(Location, Arc<Styles>, RealizedStyleSnapshot)>,
@@ -232,10 +253,31 @@ struct StoreBuilder {
 }
 
 impl StoreBuilder {
-    fn visit_frame(&mut self, frame: &Frame) {
-        for (_, item) in frame.items() {
+    fn visit_frame(&mut self, page_idx: usize, frame: &Frame, offset: Point) {
+        for (pos, item) in frame.items() {
+            let abs_pos = offset + *pos;
             match item {
                 FrameItem::Tag(Tag::Start(elem, _)) => {
+                    let is_telemetry_marker = elem
+                        .label()
+                        .is_some_and(|l| RealizedSemanticStore::is_internal_telemetry_label(l.resolve().as_str()));
+                    if is_telemetry_marker {
+                        if let Some(slice) = parse_grid_slice_metadata(elem, page_idx, abs_pos)
+                            && let Some(&tbl_loc) = self.table_stack.last().or_else(|| {
+                                self.parent_stack
+                                    .iter()
+                                    .rev()
+                                    .find(|l| self.known_tables.contains(&l.hash()))
+                            })
+                        {
+                            self.grid_geometries
+                                .entry(tbl_loc.hash())
+                                .or_default()
+                                .slices
+                                .push(slice);
+                        }
+                        continue;
+                    }
                     let is_style_marker = elem.label().is_some_and(|l| {
                         RealizedSemanticStore::is_internal_style_label(l.resolve().as_str())
                     });
@@ -263,6 +305,10 @@ impl StoreBuilder {
                     }
 
                     if let Some(loc) = elem.location() {
+                        if elem.is::<TableElem>() || elem.is::<GridElem>() {
+                            self.table_stack.push(loc);
+                            self.known_tables.insert(loc.hash());
+                        }
                         if elem.is::<TableCell>() || elem.is::<GridCell>() {
                             self.cell_scopes.push((
                                 loc,
@@ -289,6 +335,9 @@ impl StoreBuilder {
                     if let Some(pos) = self.parent_stack.iter().rposition(|&open| open == *loc) {
                         // Only pop `loc` itself so overlapping inline tags remain properly tracked.
                         self.parent_stack.remove(pos);
+                    }
+                    if let Some(pos) = self.table_stack.iter().rposition(|&open| open == *loc) {
+                        self.table_stack.remove(pos);
                     }
                     if self.pending_cell_style == Some(*loc) {
                         self.pending_cell_style = None;
@@ -317,7 +366,7 @@ impl StoreBuilder {
                         None
                     };
 
-                    self.visit_frame(&group.frame);
+                    self.visit_frame(page_idx, &group.frame, abs_pos);
 
                     if let Some(fp_loc) = pushed_parent
                         && let Some(pos) = self.parent_stack.iter().rposition(|&l| l == fp_loc)

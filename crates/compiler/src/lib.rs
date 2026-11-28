@@ -7,7 +7,10 @@ pub mod semantic;
 pub mod world;
 
 pub use archive::{unpack_package_tar_gz, unpack_tar_bytes};
-pub use compile::{CUSTOM_ROUTINES, CompiledTypstDocument, is_cetz_span};
+pub use compile::{
+    CUSTOM_ROUTINES, CompiledTypstDocument, GRID_SLICE_LABEL, GridSliceGeometry, GridTableGeometry,
+    is_cetz_span,
+};
 pub use semantic::{
     PAGE_STYLES_LABEL, RealizedNodeRecord, RealizedSemanticStore, RealizedStyleSnapshot,
     SCOPE_STYLES_LABEL,

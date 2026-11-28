@@ -1,8 +1,8 @@
 //! `table` / `grid` -> `BlockNode::Table` (column/row sizing, spans, borders, fills, insets).
 
 mod cells;
+mod geometry;
 mod props;
-mod sizing;
 
 use std::collections::HashMap;
 
@@ -16,7 +16,16 @@ use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{HAlignIr, SemanticRoleIr, TableIr, TableKindIr, TableRowIr};
 
-pub(super) type CellNodeMap = HashMap<(usize, usize), (Content, Location, Vec<TreeNode>, Size)>;
+pub(super) struct CellNodeEntry {
+    pub(super) elem: Content,
+    pub(super) loc: Location,
+    #[allow(dead_code)]
+    pub(super) pos: Point,
+    pub(super) children: Vec<TreeNode>,
+    pub(super) size: Size,
+}
+
+pub(super) type CellNodeMap = HashMap<(usize, usize), CellNodeEntry>;
 
 impl<'a> ExtractorContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -285,11 +294,13 @@ impl<'a> ExtractorContext<'a> {
             let mut any_cell_in_map = false;
             let mut max_csize_y = 0.0_f64;
             for x in 0..num_cols {
-                if let Some((_, _, _, csize)) = cell_nodes_map.get(&(x, orig_y)) {
+                if let Some(entry) = cell_nodes_map.get(&(x, orig_y)) {
                     any_cell_in_map = true;
-                    max_csize_y = max_csize_y.max(csize.y.to_pt());
+                    max_csize_y = max_csize_y.max(entry.size.y.to_pt());
                 }
             }
+            let measured_row_h = dims.measured_row_heights_pt[orig_y];
+            let collapsed_height = max_csize_y <= 0.5 && measured_row_h <= 0.5;
             let all_cells_empty = rows[r_idx].cells.iter().all(|c| {
                 c.blocks.is_empty()
                     && c.rowspan == 1
@@ -305,7 +316,7 @@ impl<'a> ExtractorContext<'a> {
 
             if !explicit_h
                 && any_cell_in_map
-                && max_csize_y <= 0.5
+                && collapsed_height
                 && all_cells_empty
                 && !covered_by_earlier_rowspan
             {
@@ -419,9 +430,12 @@ impl<'a> ExtractorContext<'a> {
             }
         }
 
-        let total_table_w: f64 = dims.cols.iter().map(|c| c.width_pt()).sum();
-        let left_gap = table_origin_x - left_bound;
-        let right_gap = right_bound - (table_origin_x + total_table_w);
+        let eff_table_origin_x = dims.solved_origin_x_pt.unwrap_or(table_origin_x);
+        let total_table_w: f64 = dims
+            .solved_total_width_pt
+            .unwrap_or_else(|| dims.cols.iter().map(|c| c.width_pt()).sum());
+        let left_gap = eff_table_origin_x - left_bound;
+        let right_gap = right_bound - (eff_table_origin_x + total_table_w);
         let is_centered_narrow = eff_inherited_align == HAlignIr::Left
             && list_level == 0
             && left_indent_pt <= 0.5
@@ -768,5 +782,113 @@ Spacer line 2
                 }
             }
         }
+    }
+
+    #[test]
+    fn exact_grid_telemetry_captures_mixed_tracks_and_em_row_heights() {
+        let src = r#"
+#set page(paper: "a4", margin: 72pt)
+#set text(size: 10pt)
+#align(center, table(
+  columns: (auto, 30%, 1fr, 2fr),
+  rows: (1.8em, auto),
+  [ID], [Title], [Metric], [Description],
+  [1], [Alpha], [0.95], [Balanced row],
+))
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        // Page content width = 595.2756 - 144 = 451.2756pt; fr columns fill remaining width.
+        let total_w = tbl.total_width_pt();
+        assert!(
+            (total_w - 451.28).abs() < 1.5,
+            "expected full content width ~451.3pt, got {total_w}"
+        );
+        assert!(
+            (tbl.cols[1].width_pt() - 451.2756 * 0.30).abs() < 1.0,
+            "30% column should equal ~135.4pt, got {}",
+            tbl.cols[1].width_pt()
+        );
+        assert!(
+            (tbl.cols[3].width_pt() / tbl.cols[2].width_pt() - 2.0).abs() < 0.05,
+            "2fr vs 1fr ratio should be 2.0, got cols {:?}",
+            tbl.cols
+        );
+        let row0_h = tbl.rows[0].height_pt.expect("1.8em row height");
+        assert!(
+            (row0_h - 18.0).abs() < 0.5,
+            "expected 1.8em * 10pt = 18.0pt row height, got {row0_h}"
+        );
+    }
+
+    #[test]
+    fn exact_grid_telemetry_handles_colspan_only_columns_and_gutters() {
+        let src = r#"
+#set page(paper: "a4", margin: 72pt)
+#table(
+  columns: (60pt, 80pt, 100pt),
+  column-gutter: 12pt,
+  table.cell(colspan: 2)[Span AB], table.cell(rowspan: 2)[Tall C],
+  [Only A], [Only B],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        assert_eq!(tbl.cols.len(), 3);
+        let total_w = tbl.total_width_pt();
+        // 60 + 12 + 80 + 12 + 100 = 264pt exact.
+        assert!(
+            (total_w - 264.0).abs() < 1.0,
+            "expected total table width with gutters = 264pt, got {total_w}"
+        );
+    }
+
+    #[test]
+    fn exact_grid_telemetry_handles_cross_page_split_table() {
+        let src = r#"
+#set page(width: 280pt, height: 110pt, margin: 16pt)
+#set text(size: 10pt)
+#table(
+  columns: (auto, 1fr),
+  rows: (1.5em, 2.0em, 2.5em, 1.5em),
+  [R0], [Row Zero],
+  [R1], [Row One],
+  [R2], [Row Two],
+  [R3], [Row Three],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected split Table");
+        assert_eq!(tbl.rows.len(), 4);
+        assert!((tbl.rows[0].height_pt.unwrap() - 15.0).abs() < 0.5);
+        assert!((tbl.rows[2].height_pt.unwrap() - 25.0).abs() < 0.5);
+        assert!((tbl.rows[3].height_pt.unwrap() - 15.0).abs() < 0.5);
     }
 }

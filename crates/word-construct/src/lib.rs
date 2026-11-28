@@ -28,8 +28,10 @@ pub mod paginator;
 pub mod page_calibration;
 pub mod paragraph_box;
 pub mod pipeline;
-pub mod table_box;
-mod table_lowering;
+pub mod table;
+pub mod table_box {
+    pub use crate::table::margins::{TableCellRole, WordCellMarginsDxa};
+}
 
 pub use anchor::{
     AnchorDiffEntry, AnchorDiffReport, AnchorLineIr, AnchorMismatchKind, compare_line_anchors,
@@ -56,8 +58,9 @@ pub use list_box::{
 };
 pub use objects::{
     BlockSequenceNeighborContext, WordBlockObjectKind, cetz, code, equation, figure, heading, list,
-    paragraph, shape, table, text_run,
+    paragraph, shape, text_run,
 };
+pub use table::margins::{TableCellRole, WordCellMarginsDxa};
 pub use paginator::{
     LayoutBlock, LayoutParagraph, LayoutTableRow, PageConstraint, PaginatedLine, PaginatedPage,
     paginate_blocks,
@@ -73,7 +76,6 @@ pub use policy::{
     SpaceBeforeTopPolicy, TYPST_CONSECUTIVE_DASH_COST, TYPST_HYPH_COST, TYPST_MAX_COST,
     TYPST_MIN_RATIO, TYPST_RUNT_COST, WidowOrphanPolicy,
 };
-pub use table_box::{TableCellRole, WordCellMarginsDxa};
 pub use units::{
     Dxa, EighthPt, Emu, HalfPt, Pt, PtWordExt, WLine, dxa_to_pt, pt_to_dxa, pt_to_eighth_pt,
     pt_to_emu, pt_to_half_pt,

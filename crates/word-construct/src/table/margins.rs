@@ -1,7 +1,6 @@
-//! Microsoft Word Table & Cell Construct (`WordCellMarginsDxa`).
+//! Microsoft Word Table & Cell Padding Model (`TableCellRole`, `WordCellMarginsDxa`).
 //!
-//! Models `<w:tblPr>`, `<w:tblLayout w:type="fixed"/>`, `<w:tblGrid>`, `<w:gridCol>`,
-//! `<w:tcPr>`, `<w:tcW>`, and `<w:tcMar>`.
+//! Models `<w:tcMar>` cell padding compensations aligned to Word's line-box internal leading.
 
 use serde::{Deserialize, Serialize};
 
@@ -42,10 +41,6 @@ impl TableCellRole {
                 pt_to_dxa((inset_bottom_pt - 5.4).max(0.0))
             }
             (Self::LayoutGrid { has_list: false }, _) => {
-                // Conserve total internal leading (~4.2pt = 2.1pt top + 2.1pt bottom) of Word's
-                // compact `LayoutGrid` cell line box relative to Typst's `cap-height` box: when
-                // `inset_top_pt == 0` (e.g. `#grid(gutter: ...)`), `tcMar.top` is clamped at 0 and
-                // absorbs 0pt, so `tcMar.bottom` absorbs the full 4.2pt excess.
                 let top_absorbed_pt = inset_top_pt.clamp(0.0, 2.1);
                 let rem_trim_pt = 4.2 - top_absorbed_pt;
                 pt_to_dxa((inset_bottom_pt - rem_trim_pt).max(0.0))
@@ -140,8 +135,7 @@ impl WordCellMarginsDxa {
         margins
     }
 
-    /// Solve `<w:tcMar>` in row context, zeroing vertical padding on exact-height rows and
-    /// restoring Word's visual bottom breathing room (`+70 dxa`) on the final row of semantic tables.
+    /// Solve `<w:tcMar>` in row context.
     #[inline]
     pub fn solve_for_row(
         inset_top_pt: f64,

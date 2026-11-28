@@ -22,7 +22,7 @@ use crate::pipeline::flow_spacing::{
     PageVerticalBand, resolve_adjacent_paragraph_spacing, resolve_paragraph_style_spacing,
     solve_container_and_figure_flow_spacing, solve_list_inter_item_spacing,
 };
-use crate::table_lowering::{
+use crate::table::{
     lower_containers_in_blocks, merge_split_styled_containers,
     promote_standalone_partial_border_inline_boxes, refine_word_tables_in_blocks,
 };

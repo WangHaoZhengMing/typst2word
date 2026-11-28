@@ -5,10 +5,12 @@
 //! - [`par`]: `RealizationKind::Par` inline run coalescing (`StrongElem` / `SmallcapsElem`) and inline scope markers.
 //! - [`layout`]: `RealizationKind::Fragment` & `RealizationKind::Document` container/pagebreak realization hooks.
 
+pub(crate) mod grid_telemetry;
 mod layout;
 mod par;
 mod routines;
 
+pub use grid_telemetry::{GRID_SLICE_LABEL, GridSliceGeometry, GridTableGeometry};
 pub use routines::{CUSTOM_ROUTINES, is_cetz_span};
 
 use std::collections::{HashMap, HashSet};

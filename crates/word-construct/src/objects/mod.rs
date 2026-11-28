@@ -13,7 +13,7 @@ pub mod heading;
 pub mod list;
 pub mod paragraph;
 pub mod shape;
-pub mod table;
+pub use crate::table::construct as table;
 pub mod text_run;
 
 use ir::BlockNode;
