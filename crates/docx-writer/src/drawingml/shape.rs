@@ -102,11 +102,13 @@ fn shape_to_drawingml_run_inner(
         } else {
             ("column", "paragraph")
         };
+        let rel_h_z = 25165824u32.saturating_add(draw_id.saturating_mul(1024));
+        let behind_doc = if shape.placed_behind_text { 1 } else { 0 };
         return format!(
             concat!(
                 r#"<w:r>"#,
                 r#"<w:drawing>"#,
-                r#"<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="25165824" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1" "#,
+                r#"<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="{rel_h_z}" behindDoc="{behind_doc}" locked="0" layoutInCell="1" allowOverlap="1" "#,
                 r#"xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" "#,
                 r#"xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" "#,
                 r#"xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" "#,
@@ -129,6 +131,8 @@ fn shape_to_drawingml_run_inner(
                 r#"</w:drawing>"#,
                 r#"</w:r>"#
             ),
+            rel_h_z = rel_h_z,
+            behind_doc = behind_doc,
             rel_h = rel_h,
             rel_v = rel_v,
             dx_emu = dx_emu,

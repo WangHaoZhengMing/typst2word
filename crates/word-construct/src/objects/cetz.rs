@@ -311,6 +311,8 @@ mod tests {
             numbering_runs: Vec::new(),
             bookmark: None,
             font_size_pt: Some(11.0),
+            align: HAlignIr::Center,
+            left_indent_pt: 0.0,
             layout_metrics: Default::default(),
         }
     }

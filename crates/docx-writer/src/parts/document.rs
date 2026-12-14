@@ -258,6 +258,16 @@ impl<'a> DocxWriter<'a> {
         }
         if is_continuous {
             out.push_str(r#"<w:type w:val="continuous"/>"#);
+        } else {
+            match ps.section_start {
+                word_construct::model::SectionStartIr::NextPage => {}
+                word_construct::model::SectionStartIr::OddPage => {
+                    out.push_str(r#"<w:type w:val="oddPage"/>"#);
+                }
+                word_construct::model::SectionStartIr::EvenPage => {
+                    out.push_str(r#"<w:type w:val="evenPage"/>"#);
+                }
+            }
         }
         let w_dxa = pt_to_dxa(ps.width_pt).max(1440);
         let h_dxa = pt_to_dxa(ps.height_pt).max(1440);

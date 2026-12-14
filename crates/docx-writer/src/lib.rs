@@ -128,6 +128,8 @@ mod tests {
             numbering_runs: Vec::new(),
             bookmark: None,
             font_size_pt: Some(11.0),
+            align: HAlignIr::Center,
+            left_indent_pt: 0.0,
             layout_metrics: Default::default(),
         };
         let mut doc = WordDocument::default();
@@ -156,6 +158,7 @@ mod tests {
                 align: HAlignIr::Left,
                 placed_offset_pt: None,
                 placed_page_relative: false,
+                placed_behind_text: false,
                 baseline_shift_pt: None,
             }),
             BlockNode::CetzCanvas(CetzCanvasIr {
@@ -261,6 +264,7 @@ mod tests {
                 align: HAlignIr::Left,
                 placed_offset_pt: Some((12.0, 246.5)),
                 placed_page_relative: true,
+                placed_behind_text: false,
                 baseline_shift_pt: None,
             })],
             style: ParagraphStyleIr::default(),
@@ -360,6 +364,7 @@ mod tests {
                     align: HAlignIr::Left,
                     placed_offset_pt: Some((83.6, 604.7)),
                     placed_page_relative: true,
+                    placed_behind_text: false,
                     baseline_shift_pt: None,
                 })],
                 style: ParagraphStyleIr::default(),
@@ -405,6 +410,7 @@ mod tests {
                 align: HAlignIr::Left,
                 placed_offset_pt: None,
                 placed_page_relative: false,
+                placed_behind_text: false,
                 baseline_shift_pt: None,
             }),
         ];

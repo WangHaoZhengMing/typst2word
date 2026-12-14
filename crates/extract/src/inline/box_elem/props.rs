@@ -11,23 +11,23 @@ use crate::frame_tree::TreeNode;
 use ir::{BordersIr, ColorHex, SidesPtIr, StrokeIr};
 
 /// Exact resolved visual/geometric properties of a Typst `#box(...)`.
-pub(super) struct ResolvedBoxProps {
-    pub(super) width_pt: f64,
-    pub(super) height_pt: f64,
-    pub(super) fill: Option<ColorHex>,
-    pub(super) borders: BordersIr,
-    pub(super) uniform_stroke: Option<StrokeIr>,
-    pub(super) corner_radius_pt: Option<f64>,
-    pub(super) inset: SidesPtIr,
+pub(crate) struct ResolvedBoxProps {
+    pub(crate) width_pt: f64,
+    pub(crate) height_pt: f64,
+    pub(crate) fill: Option<ColorHex>,
+    pub(crate) borders: BordersIr,
+    pub(crate) uniform_stroke: Option<StrokeIr>,
+    pub(crate) corner_radius_pt: Option<f64>,
+    pub(crate) inset: SidesPtIr,
     /// Baseline shift for `InlineNode::ShapeInline`: includes `outset.bottom` because `<wp:inline>`
     /// sits its bottom edge on the paragraph baseline while `outset.bottom` extends below it.
-    pub(super) shape_baseline_shift_pt: Option<f64>,
+    pub(crate) shape_baseline_shift_pt: Option<f64>,
     /// Baseline shift for inline text runs (`TextRunIr`), excluding `outset.bottom`.
-    pub(super) text_baseline_shift_pt: Option<f64>,
+    pub(crate) text_baseline_shift_pt: Option<f64>,
 }
 
 impl ResolvedBoxProps {
-    pub(super) fn is_bottom_line_only(&self) -> bool {
+    pub(crate) fn is_bottom_line_only(&self) -> bool {
         self.fill.is_none()
             && self.borders.bottom.is_some()
             && self.borders.top.is_none()
@@ -38,7 +38,7 @@ impl ResolvedBoxProps {
 
 impl<'a> ExtractorContext<'a> {
     /// Resolve all `BoxElem` fields while borrowing `StyleChain`, dropping `chain` before `&mut self` calls.
-    pub(super) fn resolve_box_elem_props(
+    pub(crate) fn resolve_box_elem_props(
         &self,
         box_elem: &Packed<BoxElem>,
         loc: Location,
@@ -302,7 +302,7 @@ impl<'a> ExtractorContext<'a> {
         Some((span, content_children, shape_nodes, props))
     }
 
-    pub(super) fn split_box_bg_and_content(children: &[TreeNode]) -> (Vec<TreeNode>, Vec<TreeNode>) {
+    pub(crate) fn split_box_bg_and_content(children: &[TreeNode]) -> (Vec<TreeNode>, Vec<TreeNode>) {
         let mut content_children = Vec::new();
         let mut shape_nodes = Vec::new();
         for child in children {

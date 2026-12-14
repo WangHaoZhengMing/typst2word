@@ -129,6 +129,7 @@ impl<'a> ExtractorContext<'a> {
             align,
             placed_offset_pt: None,
             placed_page_relative: false,
+            placed_behind_text: false,
             baseline_shift_pt: None,
         })
     }

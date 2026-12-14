@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 use word_construct::paragraph::{
     ParagraphConstruct, ParagraphIndentationConstruct, ParagraphInlineConstruct,
 };
-use crate::inlines::text::render_text_run_xml_with_spacing;
+use crate::inlines::text::render_text_run_xml_with_spacing_trimmed;
 use crate::writer::DocxWriter;
 use word_construct::model::{InlineNode, NodeId, ParagraphStyleIr};
 
@@ -31,13 +31,17 @@ impl<'a> DocxWriter<'a> {
         keep_with_next: bool,
         out: &mut String,
     ) {
+        let avail_w_dxa = self
+            .active_cell_width_pt
+            .map(word_construct::units::pt_to_dxa)
+            .unwrap_or_else(|| self.content_width_dxa());
         let line_dxa = self
             .doc
             .resolve_paragraph_line_dxa(id, content, style.line_spacing_pt);
         let construct = ParagraphConstruct::solve_with_line_dxa(
             content,
             style,
-            self.content_width_dxa(),
+            avail_w_dxa,
             keep_with_next,
             line_dxa,
         );
@@ -108,15 +112,31 @@ impl<'a> DocxWriter<'a> {
         let prev_right_tab = self.in_right_tab_paragraph;
         self.in_right_tab_paragraph = construct.right_tab_stop_dxa.is_some();
         if let Some(solved_inlines) =
-            ParagraphConstruct::solve_inlines(content, style, self.content_width_dxa())
+            ParagraphConstruct::solve_inlines(content, style, avail_w_dxa)
         {
-            for item in &solved_inlines {
+            for (i, item) in solved_inlines.iter().enumerate() {
+                let next_continues_tracking = match solved_inlines.get(i + 1) {
+                    Some(ParagraphInlineConstruct::AdjustedText { run: next, .. })
+                    | Some(ParagraphInlineConstruct::Passthrough(InlineNode::Text(next))) => {
+                        next.tracking_pt.is_some_and(|t| t > 0.05)
+                            && !next.text.starts_with(char::is_whitespace)
+                    }
+                    _ => false,
+                };
                 match item {
+                    ParagraphInlineConstruct::Passthrough(InlineNode::Text(run)) => {
+                        self.render_text_run_trimmed(run, !next_continues_tracking, out);
+                    }
                     ParagraphInlineConstruct::Passthrough(inl) => self.render_inline(inl, out),
                     ParagraphInlineConstruct::AdjustedText {
                         run,
                         char_spacing_dxa,
-                    } => render_text_run_xml_with_spacing(run, *char_spacing_dxa, out),
+                    } => render_text_run_xml_with_spacing_trimmed(
+                        run,
+                        *char_spacing_dxa,
+                        !next_continues_tracking,
+                        out,
+                    ),
                 }
             }
         } else {

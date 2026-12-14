@@ -84,6 +84,17 @@ pub struct PageSetupIr {
     pub page_number_format: Option<PageNumberFormatIr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_number_start: Option<u64>,
+    #[serde(default)]
+    pub section_start: SectionStartIr,
+}
+
+/// Word `<w:sectPr><w:type w:val="..."/></w:sectPr>` section break start rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SectionStartIr {
+    #[default]
+    NextPage,
+    OddPage,
+    EvenPage,
 }
 
 impl PageSetupIr {
@@ -139,6 +150,7 @@ impl Default for PageSetupIr {
             different_odd_even: false,
             page_number_format: None,
             page_number_start: None,
+            section_start: SectionStartIr::NextPage,
         }
     }
 }

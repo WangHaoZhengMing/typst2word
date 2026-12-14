@@ -30,10 +30,12 @@ impl<'a> DocxWriter<'a> {
             } else {
                 ("column", "paragraph")
             };
+            let rel_h_z = 25165824u32.saturating_add(drawing_id.saturating_mul(1024));
+            let behind_doc = if img.placed_behind_text { 1 } else { 0 };
             let _ = write!(
                 out,
                 concat!(
-                    r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="25165824" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">"#,
+                    r#"<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="{rel_h_z}" behindDoc="{behind_doc}" locked="0" layoutInCell="1" allowOverlap="1">"#,
                     r#"<wp:simplePos x="0" y="0"/>"#,
                     r#"<wp:positionH relativeFrom="{rel_h}"><wp:posOffset>{dx_emu}</wp:posOffset></wp:positionH>"#,
                     r#"<wp:positionV relativeFrom="{rel_v}"><wp:posOffset>{dy_emu}</wp:posOffset></wp:positionV>"#,
@@ -49,6 +51,8 @@ impl<'a> DocxWriter<'a> {
                     r#"<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>"#,
                     r#"</pic:pic></a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"#
                 ),
+                rel_h_z = rel_h_z,
+                behind_doc = behind_doc,
                 rel_h = rel_h,
                 rel_v = rel_v,
                 dx_emu = dx_emu,

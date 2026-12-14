@@ -23,11 +23,11 @@ pub use convert::color;
 pub(crate) use context::ExtractorContext;
 
 use typst::foundations::StyleChain;
-use typst::layout::Point;
+use typst::layout::{PagebreakElem, Parity, Point};
 
 use compiler::compile::CompiledTypstDocument;
 use compiler::world::TypstWorld;
-use ir::{DocumentIr, FontEmbedMode, HAlignIr, PageSetupIr, normalize_document_ir};
+use ir::{DocumentIr, FontEmbedMode, HAlignIr, PageSetupIr, SectionStartIr, normalize_document_ir};
 
 use self::page::consolidate_page_sections;
 
@@ -95,15 +95,21 @@ impl<'a> ExtractorContext<'a> {
 
         // 4. Extract document metadata and per-page setup/styles.
         let metadata = self.extract_metadata();
-        let mut page_setups = Vec::new();
-        let mut page_styles = Vec::new();
-        let mut page_headings = Vec::new();
+        let num_pages = self.compiled.document.pages().len();
+        let mut page_setups = Vec::with_capacity(num_pages);
+        let mut page_styles = Vec::with_capacity(num_pages);
+        let mut page_headings = Vec::with_capacity(num_pages);
+        let mut trailing_parity_breaks: Vec<Option<Parity>> = Vec::with_capacity(num_pages);
+        let mut page_is_visually_blank: Vec<bool> = Vec::with_capacity(num_pages);
         let mut active_h1 = None;
         let mut active_h2 = None;
         let saved_groups = self.anchors.logical_child_groups.clone();
-        for index in 0..self.compiled.document.pages().len() {
+        for index in 0..num_pages {
             self.anchors.logical_child_groups = saved_groups.clone();
-            let frame = self.compiled.document.pages()[index].frame.clone();
+            let (frame, logical_page_num) = {
+                let page = &self.compiled.document.pages()[index];
+                (page.frame.clone(), page.number)
+            };
             if let Some(styles) = Self::page_styles_from_frame(&frame) {
                 self.doc_styles = styles;
             }
@@ -114,20 +120,70 @@ impl<'a> ExtractorContext<'a> {
                 &mut active_h1,
                 &mut active_h2,
             ));
-            page_setups.push(self.extract_page_setup(index, &nodes));
+            let mut setup = self.extract_page_setup(index, &nodes);
+            if index == 0 {
+                if logical_page_num != 1 {
+                    setup.page_number_start = Some(logical_page_num);
+                }
+            } else {
+                let prev_num = self.compiled.document.pages()[index - 1].number;
+                if logical_page_num != prev_num.saturating_add(1) {
+                    setup.page_number_start = Some(logical_page_num);
+                }
+            }
+            trailing_parity_breaks.push(Self::page_trailing_parity_break(&nodes));
+            page_is_visually_blank.push(Self::page_is_blank_visual(&setup, &nodes));
+            page_setups.push(setup);
         }
         self.anchors.logical_child_groups = saved_groups;
         self.anchors.pending_split_group = None;
 
+        // Propagate `pagebreak(to: "odd" | "even")` into native Word `SectionStartIr` and
+        // drop synthetic parity-padding blank pages inserted by Typst.
+        let mut skip_parity_blank = vec![false; num_pages];
+        for p in 0..num_pages {
+            let Some(parity) = trailing_parity_breaks[p] else {
+                continue;
+            };
+            if p + 1 >= num_pages {
+                continue;
+            }
+            let target_p = if page_is_visually_blank[p + 1] && p + 2 < num_pages {
+                skip_parity_blank[p + 1] = true;
+                p + 2
+            } else {
+                p + 1
+            };
+            page_setups[target_p].section_start = match parity {
+                Parity::Odd => SectionStartIr::OddPage,
+                Parity::Even => SectionStartIr::EvenPage,
+            };
+        }
+
+        let mut kept_page_indices = Vec::with_capacity(num_pages);
+        let mut kept_setups = Vec::with_capacity(num_pages);
+        let mut kept_styles = Vec::with_capacity(num_pages);
+        let mut kept_headings = Vec::with_capacity(num_pages);
+        for index in 0..num_pages {
+            if skip_parity_blank[index] {
+                continue;
+            }
+            kept_page_indices.push(index);
+            kept_setups.push(page_setups[index].clone());
+            kept_styles.push(page_styles[index].clone());
+            kept_headings.push(page_headings[index].clone());
+        }
+
         // Consolidate consecutive pages into Word sections.
         let section_plans =
-            consolidate_page_sections(&page_setups, &page_styles, &page_headings);
+            consolidate_page_sections(&kept_setups, &kept_styles, &kept_headings);
 
         let mut sections: Vec<_> = section_plans
             .into_iter()
             .map(|(range, setup)| {
-                self.current_page_index = range.start;
-                if let Some(styles) = page_styles.get(range.start) {
+                let first_orig = kept_page_indices.get(range.start).copied().unwrap_or(0);
+                self.current_page_index = first_orig;
+                if let Some(styles) = kept_styles.get(range.start) {
                     self.doc_styles = styles.clone();
                 }
                 self.layout.content_left_pt = setup.margin_left_pt;
@@ -140,7 +196,10 @@ impl<'a> ExtractorContext<'a> {
                 self.layout.mirror_margins = setup.mirror_margins;
                 self.layout.page_columns = setup.columns;
                 self.layout.active_columns = (setup.columns, 18.0);
-                let nodes = self.build_document_frame_tree(range);
+                let orig_slice = kept_page_indices
+                    .get(range.clone())
+                    .unwrap_or(&[]);
+                let nodes = self.build_document_frame_tree_for_pages(orig_slice);
                 let blocks = self.extract_blocks_from_nodes(&nodes, 0, HAlignIr::Left);
                 ir::DocumentSectionIr {
                     page_setup: setup,
@@ -184,5 +243,121 @@ impl<'a> ExtractorContext<'a> {
         doc.report = self.report.clone();
         doc.anchors = anchors;
         doc
+    }
+
+    fn page_trailing_parity_break(nodes: &[crate::frame_tree::TreeNode]) -> Option<Parity> {
+        use crate::frame_tree::TreeNode;
+        fn walk(nodes: &[TreeNode], trailing: &mut Option<Parity>) {
+            for node in nodes {
+                match node {
+                    TreeNode::Text { text, .. } => {
+                        if !text.text.trim().is_empty() {
+                            *trailing = None;
+                        }
+                    }
+                    TreeNode::Image { .. } => *trailing = None,
+                    TreeNode::Shape { shape, .. } => {
+                        if shape.fill.is_some() || shape.stroke.is_some() {
+                            *trailing = None;
+                        }
+                    }
+                    TreeNode::Group { children, .. } => walk(children, trailing),
+                    TreeNode::Element { elem, children, .. } => {
+                        if ExtractorContext::is_page_furniture_elem(elem)
+                            || elem.is::<typst::layout::HideElem>()
+                            || elem.is::<typst::model::FootnoteEntry>()
+                        {
+                            continue;
+                        }
+                        if let Some(pb) = elem.to_packed::<PagebreakElem>() {
+                            if let Some(p) = pb.to.get(StyleChain::default()) {
+                                *trailing = Some(p);
+                            }
+                            continue;
+                        }
+                        if elem.is::<typst::layout::BlockElem>()
+                            || elem.is::<typst::layout::AlignElem>()
+                            || elem.is::<typst::layout::PadElem>()
+                            || elem.is::<typst::layout::ColumnsElem>()
+                            || elem.is::<typst::model::ParElem>()
+                            || elem.is::<typst::pdf::PdfMarkerTag>()
+                            || elem.elem().name() == "context"
+                        {
+                            walk(children, trailing);
+                        } else if !elem.is::<typst::layout::VElem>()
+                            && !elem.is::<typst::layout::HElem>()
+                            && !elem.is::<typst::text::LinebreakElem>()
+                            && !elem.is::<typst::layout::ColbreakElem>()
+                        {
+                            *trailing = None;
+                        }
+                    }
+                    TreeNode::Link { .. } => {}
+                }
+            }
+        }
+        let mut trailing = None;
+        walk(nodes, &mut trailing);
+        trailing
+    }
+
+    fn page_is_blank_visual(_setup: &PageSetupIr, nodes: &[crate::frame_tree::TreeNode]) -> bool {
+        use crate::frame_tree::TreeNode;
+        // Note: Typst's `#pagebreak(to: "odd" | "even")` emits synthetic parity-padding pages whose
+        // body frame is empty even when `#set page(header: ..., footer: ...)` still renders running
+        // furniture on that page. Because callers only skip pages immediately following an explicit
+        // parity break (`trailing_parity_breaks[p]`), checking body visibility alone is safe.
+        fn has_visible(nodes: &[TreeNode]) -> bool {
+            for node in nodes {
+                match node {
+                    TreeNode::Text { text, .. } => {
+                        if !text.text.trim().is_empty() {
+                            return true;
+                        }
+                    }
+                    TreeNode::Image { .. } => return true,
+                    TreeNode::Shape { shape, .. } => {
+                        if shape.fill.is_some() || shape.stroke.is_some() {
+                            return true;
+                        }
+                    }
+                    TreeNode::Group { children, .. } => {
+                        if has_visible(children) {
+                            return true;
+                        }
+                    }
+                    TreeNode::Element { elem, children, .. } => {
+                        if ExtractorContext::is_page_furniture_elem(elem)
+                            || elem.is::<typst::layout::HideElem>()
+                            || elem.is::<typst::model::FootnoteEntry>()
+                            || elem.is::<PagebreakElem>()
+                            || elem.is::<typst::layout::ColbreakElem>()
+                        {
+                            continue;
+                        }
+                        if elem.is::<typst::layout::BlockElem>()
+                            || elem.is::<typst::layout::AlignElem>()
+                            || elem.is::<typst::layout::PadElem>()
+                            || elem.is::<typst::layout::ColumnsElem>()
+                            || elem.is::<typst::model::ParElem>()
+                            || elem.is::<typst::pdf::PdfMarkerTag>()
+                            || elem.elem().name() == "context"
+                        {
+                            if has_visible(children) {
+                                return true;
+                            }
+                        } else if !elem.is::<typst::layout::VElem>()
+                            && !elem.is::<typst::layout::HElem>()
+                            && !elem.is::<typst::text::LinebreakElem>()
+                        {
+                            return true;
+                        }
+                    }
+                    TreeNode::Link { .. } => {}
+                }
+            }
+            false
+        }
+        !has_visible(nodes)
     }
 }

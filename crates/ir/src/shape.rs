@@ -31,6 +31,9 @@ pub struct ShapeIr {
     /// page origin (`relativeFrom="page"`) rather than the enclosing flow column/paragraph.
     #[serde(default)]
     pub placed_page_relative: bool,
+    /// When `true` alongside `placed_offset_pt`, render behind normal flow text (`behindDoc="1"`).
+    #[serde(default)]
+    pub placed_behind_text: bool,
     /// Semantic vertical baseline shift (`#box(baseline: ...)` in `pt`; positive shifts the box downward).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline_shift_pt: Option<f64>,

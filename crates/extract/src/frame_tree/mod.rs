@@ -169,9 +169,9 @@ impl<'a> ExtractorContext<'a> {
     /// (`EnumElem`, `ListElem`, `ParElem`, `BlockElem`, etc.) across natural page wraps.
     /// Explicit user `#pagebreak()`s are carried directly as `PagebreakElem` tags from
     /// `compiler::realize_document_pairs` rather than string-matching page text.
-    pub(crate) fn build_document_frame_tree(
+    pub(crate) fn build_document_frame_tree_for_pages(
         &mut self,
-        page_range: std::ops::Range<usize>,
+        page_indices: &[usize],
     ) -> Vec<TreeNode> {
         let saved_style = self.anchors.active_text_style;
         let saved_fonts = self.fonts.active_configured_fonts.clone();
@@ -180,12 +180,10 @@ impl<'a> ExtractorContext<'a> {
         let mut stack: Vec<OpenElement> = Vec::new();
         let pages = self.compiled.document.pages();
 
-        for (page_idx, page) in pages
-            .iter()
-            .enumerate()
-            .take(page_range.end)
-            .skip(page_range.start)
-        {
+        for &page_idx in page_indices {
+            let Some(page) = pages.get(page_idx) else {
+                continue;
+            };
             let x_shift_pt = if self.layout.mirror_margins && page_idx % 2 == 1 {
                 let right_margin_pt =
                     (self.layout.page_width_pt - self.layout.content_right_pt).max(0.0);

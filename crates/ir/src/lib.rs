@@ -38,7 +38,7 @@ pub use anchor::AnchorLineIr;
 pub use bibliography::BibEntryIr;
 pub use cetz::{CetzCanvasIr, CetzLabelDrawableIr, CetzPathDrawableIr};
 pub use container::{ContainerIr, ContainerStyleIr};
-pub use document::{ConversionReport, MetadataIr, PageNumberFormatIr, PageSetupIr};
+pub use document::{ConversionReport, MetadataIr, PageNumberFormatIr, PageSetupIr, SectionStartIr};
 pub use equation::{EquationIr, MathFracStyleIr, MathNodeIr, MathRunIr, MathStyleIr, MathScriptIr};
 pub use font_embed::{EmbeddedFontFaceIr, EmbeddedFontSlot, FontEmbedMode};
 pub use image::{ImageFormatIr, ImageIr};
@@ -362,6 +362,10 @@ pub enum BlockNode {
     /// Bibliography (`#bibliography(...)`).
     Bibliography {
         title: Option<Vec<InlineNode>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title_bookmark: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title_align: Option<HAlignIr>,
         entries: Vec<BibEntryIr>,
     },
     /// Horizontal divider line (`#line(length: 100%)`).

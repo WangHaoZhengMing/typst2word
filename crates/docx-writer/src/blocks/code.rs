@@ -16,7 +16,7 @@ impl<'a> DocxWriter<'a> {
         stroke: Option<&StrokeIr>,
         out: &mut String,
     ) {
-        self.render_code_block_with_layout(id, lang, lines, fill, stroke, 0, false, out);
+        self.render_code_block_with_options(id, lang, lines, fill, stroke, 0, false, false, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -30,7 +30,7 @@ impl<'a> DocxWriter<'a> {
         left_indent_dxa: usize,
         out: &mut String,
     ) {
-        self.render_code_block_with_layout(
+        self.render_code_block_with_options(
             id,
             lang,
             lines,
@@ -38,6 +38,31 @@ impl<'a> DocxWriter<'a> {
             stroke,
             left_indent_dxa,
             false,
+            false,
+            out,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn render_code_block_in_cell(
+        &self,
+        id: NodeId,
+        lang: Option<&str>,
+        lines: &[Vec<TextRunIr>],
+        fill: Option<&str>,
+        stroke: Option<&StrokeIr>,
+        keep_last_with_next: bool,
+        out: &mut String,
+    ) {
+        self.render_code_block_with_options(
+            id,
+            lang,
+            lines,
+            fill,
+            stroke,
+            0,
+            keep_last_with_next,
+            true,
             out,
         );
     }
@@ -46,7 +71,7 @@ impl<'a> DocxWriter<'a> {
     pub(crate) fn render_code_block_with_layout(
         &self,
         id: NodeId,
-        _lang: Option<&str>,
+        lang: Option<&str>,
         lines: &[Vec<TextRunIr>],
         fill: Option<&str>,
         stroke: Option<&StrokeIr>,
@@ -54,7 +79,38 @@ impl<'a> DocxWriter<'a> {
         keep_last_with_next: bool,
         out: &mut String,
     ) {
-        let (line_dxa, is_exact) = self.doc.resolve_code_block_line_spacing(id, lines);
+        self.render_code_block_with_options(
+            id,
+            lang,
+            lines,
+            fill,
+            stroke,
+            left_indent_dxa,
+            keep_last_with_next,
+            false,
+            out,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_code_block_with_options(
+        &self,
+        id: NodeId,
+        _lang: Option<&str>,
+        lines: &[Vec<TextRunIr>],
+        fill: Option<&str>,
+        stroke: Option<&StrokeIr>,
+        left_indent_dxa: usize,
+        keep_last_with_next: bool,
+        in_table_cell: bool,
+        out: &mut String,
+    ) {
+        let (raw_line_dxa, raw_is_exact) = self.doc.resolve_code_block_line_spacing(id, lines);
+        let (line_dxa, is_exact) = if in_table_cell && lines.len() <= 1 && raw_is_exact {
+            (240, false)
+        } else {
+            (raw_line_dxa, raw_is_exact)
+        };
         let line_rule = if is_exact { "exact" } else { "auto" };
         match CodeBlockConstruct::solve(fill, stroke, left_indent_dxa) {
             CodeBlockConstruct::UnboxedLines { left_indent_dxa } => {
@@ -67,8 +123,8 @@ impl<'a> DocxWriter<'a> {
                 };
                 for (idx, line_runs) in lines.iter().enumerate() {
                     let is_last = idx + 1 == num_lines;
-                    let before = if idx == 0 { 20 } else { 0 };
-                    let after = if is_last { 20 } else { 0 };
+                    let before = if !in_table_cell && idx == 0 { 20 } else { 0 };
+                    let after = if !in_table_cell && is_last { 20 } else { 0 };
                     let keep_xml = if is_last && keep_last_with_next {
                         "<w:keepNext/>"
                     } else {

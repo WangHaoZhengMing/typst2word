@@ -6,7 +6,7 @@
 
 use typst::foundations::Styles;
 
-use ir::{BlockNode, FieldKindIr, InlineNode, NodeId, PageSetupIr, TextRunIr};
+use ir::{BlockNode, FieldKindIr, InlineNode, NodeId, PageSetupIr, SectionStartIr, TextRunIr};
 
 use super::counters::normalize_dynamic_page_counters;
 use super::running_headers::{PageActiveHeadings, normalize_running_heading_headers};
@@ -148,9 +148,17 @@ fn compute_logical_pages(setups: &[PageSetupIr]) -> Vec<u64> {
         let num = if let Some(start) = s.page_number_start {
             start
         } else if idx == 0 {
-            1
+            match s.section_start {
+                SectionStartIr::EvenPage => 2,
+                SectionStartIr::NextPage | SectionStartIr::OddPage => 1,
+            }
         } else {
-            prev + 1
+            let next = prev + 1;
+            match s.section_start {
+                SectionStartIr::OddPage if next.is_multiple_of(2) => next + 1,
+                SectionStartIr::EvenPage if next % 2 == 1 => next + 1,
+                _ => next,
+            }
         };
         prev = num;
         out.push(num);
@@ -199,6 +207,7 @@ fn consolidate_sections_pass(
         let mut dyn_end = i + 1;
         while dyn_end < n
             && page_setups[dyn_end].page_number_start.is_none()
+            && page_setups[dyn_end].section_start == SectionStartIr::NextPage
             && page_setups[dyn_end].has_same_page_box(&page_setups[i])
             && page_elem_styles_eq(page_styles.get(dyn_end), page_styles.get(i))
         {
@@ -230,6 +239,7 @@ fn consolidate_sections_pass(
         let mut std_end = i + 1;
         while std_end < n
             && page_setups[std_end].page_number_start.is_none()
+            && page_setups[std_end].section_start == SectionStartIr::NextPage
             && setups_identical(&page_setups[std_end], &page_setups[i])
         {
             std_end += 1;
@@ -240,7 +250,7 @@ fn consolidate_sections_pass(
 
     // Coalesce adjacent sections whose geometry and headers/footers (including even slots when
     // `different_odd_even` is active) are identical, provided the following section neither
-    // restarts numbering nor introduces a distinct first page.
+    // restarts numbering nor introduces a distinct first page or parity section break.
     let mut out: Vec<(std::ops::Range<usize>, PageSetupIr)> = Vec::with_capacity(raw.len());
     for (range, setup) in raw {
         if let Some((prev_range, prev_setup)) = out.last_mut()
@@ -248,6 +258,7 @@ fn consolidate_sections_pass(
             && prev_setup.different_odd_even == setup.different_odd_even
             && !setup.different_first_page
             && setup.page_number_start.is_none()
+            && setup.section_start == SectionStartIr::NextPage
             && setups_identical(prev_setup, &setup)
             && (!prev_setup.different_odd_even
                 || (furniture_eq(
@@ -279,6 +290,7 @@ fn try_consolidate_dynamic_run(
     // 1. All pages already identical.
     if run.iter().skip(1).all(|p| {
         p.page_number_start.is_none()
+            && p.section_start == SectionStartIr::NextPage
             && furniture_eq(&p.header, &run[0].header)
             && furniture_eq(&p.footer, &run[0].footer)
     }) {
@@ -296,13 +308,16 @@ fn try_consolidate_dynamic_run(
         && (logical_pages[0] % 2 != logical_pages[1] % 2);
     let rest_uniform = !two_page_prefer_odd_even
         && run[1].page_number_start.is_none()
+        && run[1].section_start == SectionStartIr::NextPage
         && run.iter().skip(2).all(|p| {
             p.page_number_start.is_none()
+                && p.section_start == SectionStartIr::NextPage
                 && furniture_eq(&p.header, &run[1].header)
                 && furniture_eq(&p.footer, &run[1].footer)
         });
     if rest_uniform {
         let mut merged = run[1].clone();
+        merged.section_start = run[0].section_start;
         merged.different_first_page = true;
         merged.first_page_header = Some(run[0].header.clone());
         merged.first_page_footer = Some(run[0].footer.clone());
@@ -343,6 +358,7 @@ fn try_consolidate_dynamic_run(
                         &run[ei]
                     };
                     run[off].page_number_start.is_none()
+                        && run[off].section_start == SectionStartIr::NextPage
                         && furniture_eq(&run[off].header, &target.header)
                         && furniture_eq(&run[off].footer, &target.footer)
                 });
@@ -358,6 +374,7 @@ fn try_consolidate_dynamic_run(
                 if (first_matches && (run.len() >= 3 || allow_two_page_odd_even)) || run.len() >= 4
                 {
                     let mut merged = run[oi].clone();
+                    merged.section_start = run[0].section_start;
                     merged.different_odd_even = true;
                     merged.even_page_header = Some(run[ei].header.clone());
                     merged.even_page_footer = Some(run[ei].footer.clone());
@@ -707,6 +724,70 @@ mod tests {
         assert_eq!(
             paragraph_plain_text(sections[2].1.even_page_header.as_deref().unwrap()),
             "Ch3 Even"
+        );
+    }
+
+    #[test]
+    fn odd_pagebreak_and_counter_reset_and_consecutive_pages() {
+        use compiler::{TypstWorld, compile_world};
+        use crate::extract_document_ir;
+
+        let src = r#"
+#page(margin: 2cm, numbering: none)[Cover]
+#pagebreak(weak: true, to: "odd")
+#page(margin: 3cm, numbering: none)[Title CN]
+#pagebreak(weak: true, to: "odd")
+#page(margin: 3cm, numbering: none)[Title EN]
+#set page(margin: 2cm, numbering: "I")
+#counter(page).update(1)
+= 摘要
+摘要内容。
+#pagebreak(weak: true, to: "odd")
+= ABSTRACT
+Abstract content.
+#set page(margin: 2cm, numbering: "1")
+#counter(page).update(1)
+= 第一章
+正文内容。
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+
+        let all_setups: Vec<&PageSetupIr> = std::iter::once(&doc.page_setup)
+            .chain(doc.sections.iter().map(|s| &s.page_setup))
+            .collect();
+        let odd_sections = all_setups
+            .iter()
+            .filter(|ps| ps.section_start == SectionStartIr::OddPage)
+            .count();
+        assert!(
+            odd_sections >= 3,
+            "expected >= 3 OddPage sections from pagebreak(to: 'odd'), got {odd_sections}: {all_setups:?}"
+        );
+        assert!(
+            all_setups.iter().any(|ps| ps.page_number_format == Some(PageNumberFormatIr::UpperRoman) && ps.page_number_start == Some(1)),
+            "expected Roman frontmatter restart at 1: {all_setups:?}"
+        );
+        assert!(
+            all_setups.iter().any(|ps| ps.page_number_format != Some(PageNumberFormatIr::UpperRoman) && ps.page_number_start == Some(1)),
+            "expected Arabic body restart at 1: {all_setups:?}"
+        );
+        // Consecutive `#page(margin: 3cm)[Title CN]` and `#page(margin: 3cm)[Title EN]` must NOT appear together without a break.
+        let cn_sec = doc
+            .sections
+            .iter()
+            .find(|s| s.blocks.iter().any(|b| format!("{b:?}").contains("Title CN")))
+            .expect("Title CN section");
+        let en_sec = doc
+            .sections
+            .iter()
+            .find(|s| s.blocks.iter().any(|b| format!("{b:?}").contains("Title EN")))
+            .expect("Title EN section");
+        assert!(
+            !std::ptr::eq(cn_sec, en_sec)
+                || cn_sec.blocks.iter().any(|b| matches!(b, BlockNode::PageBreak)),
+            "Title CN and Title EN must be separated by a section or PageBreak"
         );
     }
 }

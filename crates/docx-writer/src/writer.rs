@@ -62,6 +62,7 @@ pub(crate) struct DocxWriter<'a> {
     pub(crate) has_scoped_columns: bool,
     pub(crate) in_right_tab_paragraph: bool,
     pub(crate) in_bold_style: bool,
+    pub(crate) active_cell_width_pt: Option<f64>,
 }
 
 impl<'a> DocxWriter<'a> {
@@ -92,6 +93,7 @@ impl<'a> DocxWriter<'a> {
             has_scoped_columns: false,
             in_right_tab_paragraph: false,
             in_bold_style: false,
+            active_cell_width_pt: None,
         }
     }
 

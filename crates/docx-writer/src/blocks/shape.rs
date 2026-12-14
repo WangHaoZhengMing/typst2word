@@ -124,6 +124,7 @@ impl<'a> DocxWriter<'a> {
                 align: word_construct::model::HAlignIr::Left,
                 placed_offset_pt: None,
                 placed_page_relative: false,
+                placed_behind_text: false,
                 baseline_shift_pt: None,
             };
             out.push_str(&shape_to_drawingml_run(self, &spacer));

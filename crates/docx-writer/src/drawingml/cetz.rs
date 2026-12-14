@@ -45,6 +45,7 @@ pub(crate) fn cetz_canvas_to_drawingml_run(
             align: HAlignIr::Left,
             placed_offset_pt: None,
             placed_page_relative: false,
+            placed_behind_text: false,
             baseline_shift_pt: None,
         };
         children_xml.push_str(&build_wsp_xml(writer, &bg_shape, Some((0, 0)), cx, cy, None));
@@ -85,6 +86,7 @@ pub(crate) fn cetz_canvas_to_drawingml_run(
             align: HAlignIr::Left,
             placed_offset_pt: None,
             placed_page_relative: false,
+            placed_behind_text: false,
             baseline_shift_pt: None,
         };
         children_xml.push_str(&build_wsp_xml(

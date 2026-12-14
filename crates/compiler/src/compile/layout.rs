@@ -88,30 +88,48 @@ pub(super) fn realize_document_pairs<'a>(
                 .iter()
                 .any(|(c, _)| !c.is::<TagElem>() && !c.is::<PagebreakElem>());
 
-            // Simulate `pages::collect` on this contiguous run to count exact user pagebreaks.
+            // Simulate `pages::collect` on this contiguous run to count exact user pagebreaks
+            // without letting a preceding `boundary: true` clear `run_had_content` for a weak
+            // `PagebreakElem` in the same run (e.g. `page(..)` + `pagebreak(weak: true)` + `page(..)`).
+            let run_had_content = page_has_content;
             let mut explicit_breaks: Vec<(&'a Content, StyleChain<'a>, usize)> = Vec::new();
+            let mut boundary_break: Option<(&'a Content, StyleChain<'a>, usize)> = None;
+            let mut emitted_weak = false;
             for (offset, &(pb_item, pb_chain)) in pairs[run_start..i].iter().enumerate() {
                 if let Some(pb) = pb_item.to_packed::<PagebreakElem>() {
+                    let is_boundary = pb.boundary.get(pb_chain);
                     let is_set_page_synthetic =
-                        std::ptr::eq(pb_item, PagebreakElem::shared_weak())
-                            || pb.boundary.get(pb_chain);
+                        std::ptr::eq(pb_item, PagebreakElem::shared_weak()) || is_boundary;
                     let strong = !pb.weak.get(pb_chain);
 
                     if is_set_page_synthetic {
-                        if page_has_content && has_following_content {
-                            if !pb.boundary.get(pb_chain) {
+                        if is_boundary && boundary_break.is_none() {
+                            boundary_break = Some((pb_item, pb_chain, run_start + offset));
+                        }
+                        if run_had_content && has_following_content {
+                            if !is_boundary && !emitted_weak {
                                 explicit_breaks.push((pb_item, pb_chain, run_start + offset));
+                                emitted_weak = true;
                             }
                             page_has_content = false;
                         }
                     } else if strong {
                         explicit_breaks.push((pb_item, pb_chain, run_start + offset));
                         page_has_content = false;
-                    } else if page_has_content && has_following_content {
+                    } else if run_had_content && has_following_content && !emitted_weak {
                         explicit_breaks.push((pb_item, pb_chain, run_start + offset));
+                        emitted_weak = true;
                         page_has_content = false;
                     }
                 }
+            }
+            if explicit_breaks.is_empty()
+                && run_had_content
+                && has_following_content
+                && let Some(bb) = boundary_break
+            {
+                explicit_breaks.push(bb);
+                page_has_content = false;
             }
 
             // Insert terminated `PagebreakElem` markers BEFORE any trailing unterminated

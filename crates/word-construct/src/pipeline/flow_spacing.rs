@@ -435,7 +435,11 @@ pub fn solve_container_and_figure_flow_spacing(
 
         // 2. Solve post-gap after `blocks[idx]` using its unified `WordBlockVerticalBox` & carrier.
         let is_non_layout_table = match &blocks[idx] {
-            BlockNode::Table(t) => t.kind != TableKindIr::LayoutGrid || is_graphic_object_row(t),
+            BlockNode::Table(t) => {
+                t.kind != TableKindIr::LayoutGrid
+                    || is_graphic_object_row(t)
+                    || matches!(blocks[idx + 1], BlockNode::Table(_) | BlockNode::Container(_))
+            }
             _ => true,
         };
         if !is_non_layout_table {
@@ -968,6 +972,95 @@ mod tests {
         assert!(
             before_dxa >= 240,
             "expected solved_before_dxa >= 240, got {before_dxa}"
+        );
+    }
+
+    #[test]
+    fn consecutive_layout_grids_preserve_inter_table_vertical_gap() {
+        use crate::WordDocument;
+        use ir::{BordersIr, FlowMeasureIr, HAlignIr, SidesPtIr, VAlignIr};
+
+        let mut doc = DocumentIr::default();
+        doc.page_setup = PageSetupIr {
+            width_pt: 595.3,
+            height_pt: 841.9,
+            margin_top_pt: 72.0,
+            margin_bottom_pt: 72.0,
+            margin_left_pt: 72.0,
+            margin_right_pt: 72.0,
+            ..Default::default()
+        };
+        let t1_id = NodeId(1);
+        let t2_id = NodeId(2);
+        let mk_grid = |id: NodeId| {
+            BlockNode::Table(ir::TableIr {
+                id,
+                kind: TableKindIr::LayoutGrid,
+                cols: vec![ir::TableColTrackIr::Fixed { width_pt: 200.0 }],
+                row_heights_pt: vec![20.0],
+                header_rows: 0,
+                footer_rows: 0,
+                rows: vec![ir::TableRowIr {
+                    height_pt: None,
+                    is_header: false,
+                    is_footer: false,
+                    cells: vec![ir::TableCellIr {
+                        x: 0,
+                        y: 0,
+                        colspan: 1,
+                        rowspan: 1,
+                        fill: None,
+                        borders: BordersIr::default(),
+                        inset: SidesPtIr::default(),
+                        halign: HAlignIr::Left,
+                        valign: VAlignIr::Top,
+                        is_header_cell: false,
+                        blocks: Vec::new(),
+                    }],
+                }],
+                align: HAlignIr::Center,
+                left_indent_pt: 0.0,
+                summary: None,
+            })
+        };
+
+        let span1 = BlockLayoutSpanIr::SinglePage {
+            page_idx: 0,
+            top_y_pt: 100.0,
+            bottom_y_pt: 120.0,
+            x_pt: 72.0,
+        };
+        doc.reference_layout.insert(
+            t1_id,
+            NodeReferenceLayout {
+                span: span1,
+                flow: Some(FlowMeasureIr {
+                    self_span: span1,
+                    next: Some(NextBlockLayoutMeasureIr {
+                        kind: NextBlockKindIr::Other,
+                        span: BlockLayoutSpanIr::SinglePage {
+                            page_idx: 0,
+                            top_y_pt: 220.0,
+                            bottom_y_pt: 320.0,
+                            x_pt: 72.0,
+                        },
+                        prev_font_pt: 12.0,
+                        next_font_pt: 12.0,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        doc.blocks = vec![mk_grid(t1_id), mk_grid(t2_id)];
+
+        let word_doc = WordDocument::from_ir(&doc);
+        let after_dxa = word_doc
+            .solved_after_dxa(t1_id)
+            .expect("expected solved_after_dxa for 100pt gap between LayoutGrids");
+        assert!(
+            after_dxa >= 1900 && after_dxa <= 2000,
+            "expected after_dxa near 1960 (100pt - 2pt), got {after_dxa}"
         );
     }
 }

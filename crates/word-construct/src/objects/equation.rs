@@ -6,8 +6,8 @@
 //! and calibrated Office Math nodes ([`WordMathNode`], [`WordMathRun`]).
 
 use ir::{
-    ColorHex, EquationIr, EquationLayoutMetricsIr, InlineNode, MathFracStyleIr, MathNodeIr,
-    MathScriptIr, MathStyleIr,
+    ColorHex, EquationIr, EquationLayoutMetricsIr, HAlignIr, InlineNode, MathFracStyleIr,
+    MathNodeIr, MathScriptIr, MathStyleIr,
 };
 
 use crate::pipeline::lang_script::TextScriptClassIr;
@@ -121,11 +121,29 @@ pub enum EquationBlockConstruct<'a> {
         after_dxa: i64,
         mark_sz_half_pt: u32,
     },
+    /// Left-aligned (optionally indented) unnumbered display equation (`<w:p>` with `<m:jc m:val="left"/>`).
+    LeftDisplayParagraph {
+        indent_left_dxa: usize,
+        before_dxa: i64,
+        after_dxa: i64,
+        mark_sz_half_pt: u32,
+    },
     /// Numbered display equation rendered as Word's standard 3-column borderless layout row (`[12% | 76% | 12%]`).
     NumberedThreeColumnRow {
         total_dxa: i64,
         side_dxa: i64,
         center_dxa: i64,
+        before_dxa: i64,
+        after_dxa: i64,
+        num_half_pts: u32,
+        number_text: &'a str,
+    },
+    /// Left-aligned numbered display equation rendered as a 2-column borderless row (`[content | num]`).
+    LeftNumberedTwoColumnRow {
+        total_dxa: i64,
+        content_dxa: i64,
+        num_dxa: i64,
+        indent_left_dxa: usize,
         before_dxa: i64,
         after_dxa: i64,
         num_half_pts: u32,
@@ -152,19 +170,46 @@ impl<'a> EquationBlockConstruct<'a> {
     ) -> Self {
         let mark_sz_half_pt =
             ((eq.font_size_pt.unwrap_or(11.0) * 2.0).round() as u32).clamp(8, 144);
+        let eff_indent_dxa = if eq.left_indent_pt > 0.5 {
+            indent_left_dxa.max(pt_to_dxa(eq.left_indent_pt).max(0) as usize)
+        } else {
+            indent_left_dxa
+        };
         if let Some(num) = eq.numbering_text.as_deref() {
             let content_w_pt = page_content_width_pt.max(144.0);
             let total_dxa = pt_to_dxa(content_w_pt);
-            let side_dxa = (total_dxa * 12 / 100).max(480);
-            let center_dxa = (total_dxa - 2 * side_dxa).max(960);
-            Self::NumberedThreeColumnRow {
-                total_dxa,
-                side_dxa,
-                center_dxa,
+            if eq.align == HAlignIr::Left {
+                let num_dxa = (total_dxa * 14 / 100).max(640);
+                let content_dxa = (total_dxa - num_dxa).max(960);
+                Self::LeftNumberedTwoColumnRow {
+                    total_dxa,
+                    content_dxa,
+                    num_dxa,
+                    indent_left_dxa: eff_indent_dxa,
+                    before_dxa: before_dxa.max(0),
+                    after_dxa: after_dxa.max(0),
+                    num_half_pts: mark_sz_half_pt,
+                    number_text: num,
+                }
+            } else {
+                let side_dxa = (total_dxa * 12 / 100).max(480);
+                let center_dxa = (total_dxa - 2 * side_dxa).max(960);
+                Self::NumberedThreeColumnRow {
+                    total_dxa,
+                    side_dxa,
+                    center_dxa,
+                    before_dxa: before_dxa.max(0),
+                    after_dxa: after_dxa.max(0),
+                    num_half_pts: mark_sz_half_pt,
+                    number_text: num,
+                }
+            }
+        } else if eq.align == HAlignIr::Left {
+            Self::LeftDisplayParagraph {
+                indent_left_dxa: eff_indent_dxa,
                 before_dxa: before_dxa.max(0),
                 after_dxa: after_dxa.max(0),
-                num_half_pts: mark_sz_half_pt,
-                number_text: num,
+                mark_sz_half_pt,
             }
         } else {
             Self::CenteredDisplayParagraph {

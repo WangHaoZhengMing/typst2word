@@ -67,7 +67,30 @@ pub(super) fn ensure_single_line_cell_word_widths(
                 row_idx + 1 == num_rows,
             );
             let horiz_mar_pt = (margins.left_dxa + margins.right_dxa) as f64 / 20.0;
-            let cushion_pt = if word_w_pt > typst_w_pt + 0.5 {
+            let has_cjk_or_bold = match &cell.blocks[0] {
+                BlockNode::Paragraph { content, .. } | BlockNode::Heading { content, .. } => {
+                    content.iter().any(|inl| match inl {
+                        InlineNode::Text(r) => {
+                            r.bold || r.text.chars().any(ir::is_cjk_char)
+                        }
+                        InlineNode::HorizontalSpace { .. } => true,
+                        _ => false,
+                    })
+                }
+                _ => false,
+            };
+            let dom_sz = match &cell.blocks[0] {
+                BlockNode::Paragraph { content, style, .. } => {
+                    ir::dominant_inline_font_size_pt(content, style.resolved_font_size_pt.unwrap_or(11.0))
+                }
+                BlockNode::Heading { content, .. } => {
+                    ir::dominant_inline_font_size_pt(content, 11.0)
+                }
+                _ => 11.0,
+            };
+            let cushion_pt = if tbl.kind == TableKindIr::LayoutGrid && has_cjk_or_bold {
+                (dom_sz * 0.35).clamp(3.0, 8.0)
+            } else if word_w_pt > typst_w_pt + 0.5 {
                 (text_w_pt * 0.02).clamp(2.0, 3.5)
             } else {
                 0.5
@@ -80,16 +103,29 @@ pub(super) fn ensure_single_line_cell_word_widths(
     let mut total_w: f64 = tbl.total_width_pt();
 
     for col in 0..n {
-        let (cur_w, allow_page_slack_growth) = match tbl.cols[col] {
-            TableColTrackIr::Auto { width_pt } => (width_pt, true),
-            TableColTrackIr::Fixed { .. } => continue,
-            TableColTrackIr::Fraction { width_pt, .. } => (width_pt, false),
+        let (cur_w, allow_page_slack_growth, max_fixed_grow) = match tbl.cols[col] {
+            TableColTrackIr::Auto { width_pt } => (width_pt, true, f64::INFINITY),
+            TableColTrackIr::Fixed { width_pt } => {
+                if tbl.kind == TableKindIr::LayoutGrid && width_pt <= 130.0 && !has_multiline[col] {
+                    (width_pt, true, 12.0)
+                } else if tbl.kind == TableKindIr::SemanticTable
+                    && width_pt <= 36.0
+                    && !has_multiline[col]
+                {
+                    (width_pt, false, 6.0)
+                } else {
+                    continue;
+                }
+            }
+            TableColTrackIr::Fraction { width_pt, .. } => (width_pt, false, f64::INFINITY),
         };
         let req_w = required_w[col];
         if req_w <= cur_w + 0.5 {
             continue;
         }
-        let mut need = (req_w - cur_w).min((cur_w * 0.45).max(16.0));
+        let mut need = (req_w - cur_w)
+            .min((cur_w * 0.45).max(16.0))
+            .min(max_fixed_grow);
 
         if allow_page_slack_growth {
             let page_slack = (max_table_w - total_w).max(0.0);
@@ -112,6 +148,11 @@ pub(super) fn ensure_single_line_cell_word_widths(
                         TableColTrackIr::Auto { width_pt } if is_empty_spacer[j] => (width_pt, 3),
                         TableColTrackIr::Fraction { width_pt, .. } => (width_pt, 2),
                         TableColTrackIr::Auto { width_pt } => (width_pt, 1),
+                        TableColTrackIr::Fixed { width_pt }
+                            if tbl.kind == TableKindIr::LayoutGrid && width_pt >= 60.0 =>
+                        {
+                            (width_pt, 0)
+                        }
                         TableColTrackIr::Fixed { .. } => return None,
                     };
                     let floor_j = if is_empty_spacer[j] {

@@ -16,16 +16,16 @@ use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{HAlignIr, SemanticRoleIr, TableIr, TableKindIr, TableRowIr};
 
-pub(super) struct CellNodeEntry {
+pub(crate) struct CellNodeEntry {
     pub(super) elem: Content,
     pub(super) loc: Location,
     #[allow(dead_code)]
     pub(super) pos: Point,
-    pub(super) children: Vec<TreeNode>,
+    pub(crate) children: Vec<TreeNode>,
     pub(super) size: Size,
 }
 
-pub(super) type CellNodeMap = HashMap<(usize, usize), CellNodeEntry>;
+pub(crate) type CellNodeMap = HashMap<(usize, usize), CellNodeEntry>;
 
 impl<'a> ExtractorContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -890,5 +890,75 @@ Spacer line 2
         assert!((tbl.rows[0].height_pt.unwrap() - 15.0).abs() < 0.5);
         assert!((tbl.rows[2].height_pt.unwrap() - 25.0).abs() < 0.5);
         assert!((tbl.rows[3].height_pt.unwrap() - 15.0).abs() < 0.5);
+    }
+
+    #[test]
+    fn distributed_label_box_collapses_tabs_and_fullwidth_bottom_box_promotes_to_cell_border() {
+        let src = r#"
+#set page(paper: "a4", margin: 60pt)
+#set text(size: 15pt)
+#let label(s) = {
+  box(width: 6.1em)[#s.clusters().join(h(1fr))]
+  [：]
+}
+#let val(v) = box(width: 100%, stroke: (bottom: 0.9pt + black), inset: (bottom: 3pt))[#v]
+#grid(
+  columns: (auto, 180pt),
+  column-gutter: 10pt,
+  row-gutter: 22pt,
+  align: (left + bottom, center + bottom),
+  label("专业班级"), val("计算机2301"),
+  label("学号"), val("231040100116"),
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected LayoutGrid Table");
+        assert_eq!(tbl.rows.len(), 2);
+
+        // Label cell (`专业班级：`): zero `Tab`s, merged 4-char run with positive tracking + colon.
+        let BlockNode::Paragraph { content, .. } = &tbl.rows[0].cells[0].blocks[0] else {
+            panic!("expected paragraph in label cell 0");
+        };
+        assert!(
+            !content.iter().any(|inl| matches!(inl, ir::InlineNode::Tab)),
+            "distributed box should not emit InlineNode::Tab: {content:?}"
+        );
+        let ir::InlineNode::Text(first_run) = &content[0] else {
+            panic!("expected merged Text run in label cell: {content:?}");
+        };
+        assert_eq!(first_run.text, "专业班级");
+        assert!(
+            first_run.tracking_pt.is_some_and(|t| t > 8.0),
+            "expected positive tracking_pt ~ 10.5pt, got {:?}",
+            first_run.tracking_pt
+        );
+
+        // Value cell (`计算机2301`): promoted to bottom border, zero NBSPs or underline runs.
+        let val_cell0 = &tbl.rows[0].cells[1];
+        assert!(val_cell0.borders.bottom.is_some(), "expected cell bottom border");
+        assert!((val_cell0.inset.bottom - 3.0).abs() < 0.2);
+        let BlockNode::Paragraph { content: v_content, .. } = &val_cell0.blocks[0] else {
+            panic!("expected paragraph in value cell");
+        };
+        assert!(
+            !v_content.iter().any(|inl| matches!(inl, ir::InlineNode::Text(r) if r.underline.is_some() || r.text.contains('\u{00A0}'))),
+            "promoted bottom-border cell must not use NBSP underline runs: {v_content:?}"
+        );
+
+        // Row gutter (`22pt`) should move onto row 1 `inset.top` because row 0 has bottom borders.
+        assert!(
+            tbl.rows[1].cells[1].inset.top >= 21.5,
+            "expected row 1 inset.top >= 22pt, got {}",
+            tbl.rows[1].cells[1].inset.top
+        );
     }
 }

@@ -196,7 +196,7 @@ pub fn primary_font_size_pt(content: &[InlineNode]) -> f64 {
 /// Whether `content` contains a single `#h(1fr)`-style fill space reaching the right margin
 /// (as opposed to a leading `#h(2em)` indent or a fixed `#h(36pt)` horizontal spacer mid-line).
 pub fn has_flush_right_horizontal_space(content: &[InlineNode], content_width_dxa: i64) -> bool {
-    if content.iter().any(|inl| matches!(inl, InlineNode::Tab)) {
+    if content.iter().filter(|inl| matches!(inl, InlineNode::Tab)).count() == 1 {
         return true;
     }
     let mut wide_idx: Option<usize> = None;

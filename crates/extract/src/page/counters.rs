@@ -65,7 +65,15 @@ fn advance_logical_tracking(
     expected_logical_page_num: &mut u64,
     prev_format: &mut Option<PageNumberFormatIr>,
 ) {
-    let cur = setup.page_number_start.unwrap_or(*expected_logical_page_num);
+    let cur = setup.page_number_start.unwrap_or_else(|| {
+        let mut p = *expected_logical_page_num;
+        match setup.section_start {
+            ir::SectionStartIr::OddPage if p.is_multiple_of(2) => p += 1,
+            ir::SectionStartIr::EvenPage if p % 2 == 1 => p += 1,
+            _ => {}
+        }
+        p
+    });
     *expected_logical_page_num = cur + 1;
     *prev_format = setup.page_number_format;
 }

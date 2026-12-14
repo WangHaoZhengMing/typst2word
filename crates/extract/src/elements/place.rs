@@ -65,7 +65,7 @@ impl<'a> ExtractorContext<'a> {
         node
     }
 
-    fn contains_table_or_grid(nodes: &[TreeNode]) -> bool {
+    pub(crate) fn contains_table_or_grid(nodes: &[TreeNode]) -> bool {
         for node in nodes {
             match node {
                 TreeNode::Element { elem, children, .. } => {
@@ -264,7 +264,10 @@ impl<'a> ExtractorContext<'a> {
         resolved_page.map(|p| (p, places))
     }
 
-    fn peek_next_non_ignorable_node<'n>(&self, nodes: &'n [TreeNode]) -> Option<&'n TreeNode> {
+    pub(crate) fn peek_next_non_ignorable_node<'n>(
+        &self,
+        nodes: &'n [TreeNode],
+    ) -> Option<&'n TreeNode> {
         for node in nodes {
             if Self::is_ignorable_for_placed_run(node) {
                 continue;
@@ -471,6 +474,7 @@ impl<'a> ExtractorContext<'a> {
                 align: HAlignIr::Left,
                 placed_offset_pt: None,
                 placed_page_relative: false,
+                placed_behind_text: false,
                 baseline_shift_pt: None,
             }));
         }
@@ -578,6 +582,7 @@ impl<'a> ExtractorContext<'a> {
                         align: HAlignIr::Left,
                         placed_offset_pt: Some((x, local_y)),
                         placed_page_relative: page_relative,
+                        placed_behind_text: false,
                         baseline_shift_pt: None,
                     }));
                 }
@@ -614,7 +619,7 @@ impl<'a> ExtractorContext<'a> {
                         }
                     } else {
                         let box_w = if has_table_or_grid {
-                            w.max(20.0)
+                            (w + 8.0).max(20.0)
                         } else {
                             (w + 6.0).max(20.0)
                         };
@@ -637,6 +642,7 @@ impl<'a> ExtractorContext<'a> {
                             align: HAlignIr::Left,
                             placed_offset_pt: Some((x, local_y)),
                             placed_page_relative: page_relative,
+                            placed_behind_text: false,
                             baseline_shift_pt: None,
                         }));
                     }

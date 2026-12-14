@@ -121,11 +121,41 @@ pub(super) fn realize_par_pairs<'a>(
         }
 
         // Wrap `#show`-generated `LinebreakElem`, `BoxElem`, or non-weak `HElem` when not
-        // already preceded by their own `Tag::Start`.
+        // already preceded by their own `Tag::Start`, and split `TextElem`s containing literal
+        // `\n` into explicit tagged `LinebreakElem`s (identical to Typst's `inline/collect`).
         let already_tagged = prev_was_tag_for_item;
         prev_was_tag_for_item = item
             .to_packed::<TagElem>()
             .is_some_and(|t| matches!(t.tag, Tag::Start(..)));
+
+        if !is_cetz_span(item.span())
+            && let Some(te) = item.to_packed::<TextElem>()
+            && te.text.contains('\n')
+        {
+            for (seg_idx, seg) in te.text.split('\n').enumerate() {
+                if seg_idx > 0 {
+                    let lb = arenas
+                        .content
+                        .alloc(LinebreakElem::new().pack().spanned(item.span()));
+                    wrap_item_with_internal_tag(
+                        &mut out,
+                        lb,
+                        chain,
+                        idx.saturating_mul(1024).saturating_add(seg_idx),
+                        engine,
+                        locator,
+                        arenas,
+                    );
+                }
+                if !seg.is_empty() {
+                    let seg_elem = arenas
+                        .content
+                        .alloc(TextElem::packed(seg.to_string()).spanned(item.span()));
+                    out.push((seg_elem, chain));
+                }
+            }
+            continue;
+        }
 
         let wrap_inline = !already_tagged
             && !is_cetz_span(item.span())

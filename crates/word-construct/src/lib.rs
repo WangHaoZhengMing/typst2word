@@ -693,6 +693,8 @@ mod tests {
             numbering_runs: Vec::new(),
             bookmark: None,
             font_size_pt: Some(9.5),
+            align: ir::HAlignIr::Center,
+            left_indent_pt: 0.0,
             layout_metrics: EquationLayoutMetricsIr::Unmeasured {
                 context_font_size_pt: 9.5,
                 max_glyph_pt: Some(9.5),
@@ -731,6 +733,8 @@ mod tests {
             numbering_runs: Vec::new(),
             bookmark: None,
             font_size_pt: Some(9.5),
+            align: ir::HAlignIr::Center,
+            left_indent_pt: 0.0,
             layout_metrics: EquationLayoutMetricsIr::Unmeasured {
                 context_font_size_pt: 9.5,
                 max_glyph_pt: Some(9.5),
@@ -860,6 +864,7 @@ mod tests {
             align: ir::HAlignIr::Left,
             placed_offset_pt: None,
             placed_page_relative: false,
+            placed_behind_text: false,
             baseline_shift_pt: None,
         });
         let hr = ir::BlockNode::HorizontalRule {

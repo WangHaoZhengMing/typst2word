@@ -281,6 +281,7 @@ impl<'a> ExtractorContext<'a> {
                     align: inherited_align,
                     placed_offset_pt: None,
                     placed_page_relative: false,
+                    placed_behind_text: false,
                     baseline_shift_pt: None,
                 });
             }
@@ -457,6 +458,7 @@ impl<'a> ExtractorContext<'a> {
             align: inherited_align,
             placed_offset_pt: None,
             placed_page_relative: false,
+            placed_behind_text: false,
             baseline_shift_pt: None,
         })
     }

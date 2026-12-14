@@ -230,8 +230,12 @@ impl<'a> ExtractorContext<'a> {
         }
 
         // 10. Fenced / Block Code (`RawElem`) or Cross-Page Split `RawLine`.
+        //     When a `#show raw(block: true)` rule (e.g. `codelst`, `codly`) replaces the raw
+        //     block with a line-numbered `table` or `grid`, let it fall through to generic
+        //     container extraction so the styled box and multi-column table are preserved.
         if let Some(raw) = elem.to_packed::<RawElem>()
             && raw.block.get(self.scoped_style_chain(Some(loc)))
+            && !Self::contains_table_or_grid(children)
         {
             let code_block = self.extract_code_block(raw, loc, children);
             self.report.code_blocks_count += 1;

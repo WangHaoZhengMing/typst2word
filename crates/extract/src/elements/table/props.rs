@@ -26,7 +26,7 @@ pub(super) struct ResolvedCellSpec {
 }
 
 impl<'a> ExtractorContext<'a> {
-    pub(super) fn collect_table_cell_nodes(nodes: &[TreeNode], out: &mut CellNodeMap) {
+    pub(crate) fn collect_table_cell_nodes(nodes: &[TreeNode], out: &mut CellNodeMap) {
         for node in nodes {
             match node {
                 TreeNode::Element {

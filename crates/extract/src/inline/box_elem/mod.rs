@@ -17,7 +17,7 @@ use typst::syntax::Span;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use crate::inline::ActiveInlineState;
-use ir::{BlockNode, HAlignIr, InlineNode, SemanticRoleIr, ShapeIr, ShapeKindIr};
+use ir::{BlockNode, HAlignIr, InlineNode, SemanticRoleIr, ShapeIr, ShapeKindIr, TextRunIr};
 
 use self::props::ResolvedBoxProps;
 
@@ -61,10 +61,12 @@ impl<'a> ExtractorContext<'a> {
         }
 
         // 1. Unstyled wrapper `#box(...)` (no fill and no borders, e.g. `#box(baseline: 30%, circle(...))`
-        //    or `#box(image(...))`): extract inner inlines normally and propagate `text_baseline_shift_pt`.
+        //    or `#box(image(...))`): extract inner inlines normally, collapse box-scoped `#h(1fr)`
+        //    distribution into `tracking_pt` / fixed horizontal spacers, and propagate baseline shift.
         if props.fill.is_none() && !props.borders.has_any() {
             let start_idx = out.len();
             self.extract_inlines_from_nodes(children, out, state, last_y, last_x_end);
+            Self::collapse_box_fr_tabs(out, start_idx, children, box_w_pt);
             if let Some(shift) = props.text_baseline_shift_pt {
                 Self::apply_box_baseline_shift_to_inlines(&mut out[start_idx..], shift);
             }
@@ -236,6 +238,7 @@ impl<'a> ExtractorContext<'a> {
                         align: HAlignIr::Left,
                         placed_offset_pt: None,
                         placed_page_relative: false,
+                        placed_behind_text: false,
                         baseline_shift_pt: props.shape_baseline_shift_pt,
                     }));
                     *last_y = Some(pos.y.to_pt());
@@ -253,6 +256,108 @@ impl<'a> ExtractorContext<'a> {
             state,
             last_x_end,
         );
+    }
+
+    fn sum_box_text_width_pt(nodes: &[TreeNode]) -> f64 {
+        let mut total = 0.0;
+        for node in nodes {
+            match node {
+                TreeNode::Text { text, .. } if !text.text.is_empty() => {
+                    total += text.width().to_pt();
+                }
+                TreeNode::Element { children, .. } | TreeNode::Group { children, .. } => {
+                    total += Self::sum_box_text_width_pt(children);
+                }
+                _ => {}
+            }
+        }
+        total
+    }
+
+    fn collapse_box_fr_tabs(
+        out: &mut Vec<InlineNode>,
+        start_idx: usize,
+        children: &[TreeNode],
+        box_w_pt: f64,
+    ) {
+        if box_w_pt <= 1.0 {
+            return;
+        }
+        let slice = &out[start_idx..];
+        let tab_count = slice
+            .iter()
+            .filter(|inl| matches!(inl, InlineNode::Tab))
+            .count();
+        if tab_count == 0 {
+            return;
+        }
+        let extra_space_w: f64 = slice
+            .iter()
+            .filter_map(|inl| match inl {
+                InlineNode::HorizontalSpace { width_pt, .. } => Some(*width_pt),
+                _ => None,
+            })
+            .sum();
+        let total_text_w = Self::sum_box_text_width_pt(children) + extra_space_w;
+        let gap_pt = ((box_w_pt - total_text_w) / tab_count as f64).max(0.0);
+
+        let mut single_char_runs: Vec<&TextRunIr> = Vec::new();
+        let mut can_merge_distributed_chars = true;
+        for inl in slice {
+            match inl {
+                InlineNode::Tab => {}
+                InlineNode::Text(r) if r.text.is_empty() => {}
+                InlineNode::Text(r) if r.text.chars().count() == 1 => {
+                    single_char_runs.push(r);
+                }
+                _ => {
+                    can_merge_distributed_chars = false;
+                    break;
+                }
+            }
+        }
+
+        if can_merge_distributed_chars
+            && single_char_runs.len() >= 2
+            && tab_count == single_char_runs.len() - 1
+        {
+            let first = single_char_runs[0];
+            let uniform_style = single_char_runs.iter().skip(1).all(|r| {
+                r.font_family == first.font_family
+                    && r.font_size_pt == first.font_size_pt
+                    && r.bold == first.bold
+                    && r.italic == first.italic
+                    && r.underline == first.underline
+                    && r.strike == first.strike
+                    && r.overline == first.overline
+                    && r.color == first.color
+                    && r.highlight == first.highlight
+                    && r.border == first.border
+                    && r.script == first.script
+                    && r.smallcaps == first.smallcaps
+                    && r.is_code == first.is_code
+                    && r.text_outline == first.text_outline
+                    && r.locale == first.locale
+            });
+            if uniform_style {
+                let mut merged = first.clone();
+                merged.text = single_char_runs.iter().map(|r| r.text.as_str()).collect();
+                if gap_pt > 0.05 {
+                    merged.tracking_pt = Some(merged.tracking_pt.unwrap_or(0.0) + gap_pt);
+                }
+                out.splice(start_idx.., [InlineNode::Text(merged)]);
+                return;
+            }
+        }
+
+        for inl in &mut out[start_idx..] {
+            if matches!(inl, InlineNode::Tab) {
+                *inl = InlineNode::HorizontalSpace {
+                    width_pt: gap_pt,
+                    weak: false,
+                };
+            }
+        }
     }
 
     pub(super) fn apply_box_baseline_shift_to_inlines(inlines: &mut [InlineNode], shift_pt: f64) {

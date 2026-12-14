@@ -351,7 +351,7 @@ pub fn solve_table_cell_paragraph_style(
     } else if matches!(prev_block, Some(BlockNode::Table(_))) {
         cell_style.space_before_pt = cell_style.space_before_pt.max(11.0);
     }
-    if idx + 1 == len {
+    if idx + 1 == len || matches!(next_block, Some(BlockNode::HorizontalRule { .. })) {
         cell_style.space_after_pt = 0.0;
     } else if table_kind != TableKindIr::StyledContainer {
         cell_style.space_after_pt = cell_style.space_after_pt.min(2.0);
@@ -359,9 +359,6 @@ pub fn solve_table_cell_paragraph_style(
         match next_block {
             Some(BlockNode::List { tight: true, .. } | BlockNode::Enum { tight: true, .. }) => {
                 cell_style.space_after_pt = cell_style.space_after_pt.min(0.5);
-            }
-            Some(BlockNode::HorizontalRule { .. }) => {
-                cell_style.space_after_pt = cell_style.space_after_pt.min(2.0);
             }
             _ => {}
         }

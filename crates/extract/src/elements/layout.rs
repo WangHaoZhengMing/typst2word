@@ -12,8 +12,8 @@ use typst::text::TextElem;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
-    BlockNode, BordersIr, HAlignIr, NodeId, ParagraphStyleIr, SemanticRoleIr, SidesPtIr,
-    TableCellIr, TableIr, TableKindIr, TableRowIr, VAlignIr,
+    BlockNode, BordersIr, HAlignIr, InlineNode, NodeId, ParagraphStyleIr, SemanticRoleIr,
+    SidesPtIr, TableCellIr, TableIr, TableKindIr, TableRowIr, VAlignIr,
 };
 
 impl<'a> ExtractorContext<'a> {
@@ -597,6 +597,18 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
+    pub(crate) fn is_zero_flow_placed_carrier(block: &BlockNode) -> bool {
+        let BlockNode::Paragraph { content, .. } = block else {
+            return false;
+        };
+        !content.is_empty()
+            && content.iter().all(|inl| match inl {
+                InlineNode::ImageInline(img) => img.placed_page_relative,
+                InlineNode::ShapeInline(sh) => sh.placed_page_relative,
+                _ => false,
+            })
+    }
+
     pub(crate) fn extract_v_elem_pagebreak(
         &mut self,
         v: &Packed<VElem>,
@@ -625,7 +637,9 @@ impl<'a> ExtractorContext<'a> {
                 blocks.push(BlockNode::PageBreak);
             } else if self.scope.active_region_height_pt.is_none()
                 && self.scope.active_group_bounds_pt.is_none()
-                && (blocks.is_empty() || matches!(blocks.last(), Some(BlockNode::PageBreak)))
+                && (blocks.is_empty()
+                    || matches!(blocks.last(), Some(BlockNode::PageBreak))
+                    || blocks.last().is_some_and(Self::is_zero_flow_placed_carrier))
                 && (2.0..page_content_h * 0.85).contains(&h_pt)
             {
                 // Preserve non-weak `#v(H)` at the start of a section or page (where there is no

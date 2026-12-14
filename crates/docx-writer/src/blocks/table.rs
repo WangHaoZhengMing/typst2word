@@ -214,6 +214,11 @@ impl<'a> DocxWriter<'a> {
                         );
                     }
                 } else {
+                    let cell_inner_w_pt = ((cell_w_dxa - margins.left_dxa - margins.right_dxa)
+                        .max(240)) as f64
+                        / 20.0;
+                    let prev_cell_w = self.active_cell_width_pt;
+                    self.active_cell_width_pt = Some(cell_inner_w_pt);
                     let mut cell_xml = String::new();
                     self.render_table_cell_blocks(
                         blocks,
@@ -222,6 +227,7 @@ impl<'a> DocxWriter<'a> {
                         zero_vertical_inset,
                         &mut cell_xml,
                     );
+                    self.active_cell_width_pt = prev_cell_w;
                     if !cell_xml.contains("<w:p") || !cell_xml.ends_with("</w:p>") {
                         crate::xml_helpers::write_exact_spacer_p(
                             0,
@@ -377,6 +383,42 @@ impl<'a> DocxWriter<'a> {
                     }
                     _ => self.render_block(block, out),
                 }
+            } else if let BlockNode::CodeBlock {
+                id,
+                lang,
+                lines,
+                fill,
+                stroke,
+            } = block
+            {
+                self.render_code_block_in_cell(
+                    *id,
+                    lang.as_deref(),
+                    lines,
+                    fill.as_deref(),
+                    stroke.as_ref(),
+                    keep_next,
+                    out,
+                );
+            } else if let BlockNode::HorizontalRule {
+                id,
+                length_pt,
+                stroke,
+                align,
+                left_indent_pt,
+            } = block
+            {
+                let collapse_before =
+                    idx > 0 && matches!(blocks[idx - 1], BlockNode::Paragraph { .. });
+                self.render_horizontal_rule(
+                    *id,
+                    *length_pt,
+                    stroke,
+                    *align,
+                    *left_indent_pt,
+                    collapse_before,
+                    out,
+                );
             } else {
                 self.render_block(block, out);
             }

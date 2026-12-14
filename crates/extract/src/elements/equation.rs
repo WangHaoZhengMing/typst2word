@@ -4,7 +4,9 @@ use std::collections::HashSet;
 
 use typst::foundations::Packed;
 use typst::introspection::Location;
-use typst::layout::{OuterHAlignment, Point};
+use typst::layout::{
+    AlignElem, BlockElem, GridCell, GridElem, HAlignment, OuterHAlignment, PadElem, Point,
+};
 use typst::math::EquationElem;
 use typst::model::Numbering;
 use typst::pdf::{PdfMarkerTag, PdfMarkerTagKind};
@@ -14,7 +16,7 @@ use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use crate::inline::ActiveInlineState;
 use crate::math::{EquationFonts, extract_equation_math_nodes};
-use ir::{EquationIr, EquationLayoutMetricsIr, SemanticRoleIr, TextRunIr};
+use ir::{EquationIr, EquationLayoutMetricsIr, HAlignIr, SemanticRoleIr, TextRunIr};
 
 #[derive(Default)]
 struct EquationTypography {
@@ -42,27 +44,137 @@ struct LeafEqText {
 }
 
 impl<'a> ExtractorContext<'a> {
+    fn find_nested_block_equation<'b>(
+        &self,
+        nodes: &'b [TreeNode],
+    ) -> Option<(&'b Packed<EquationElem>, Location, &'b [TreeNode])> {
+        for node in nodes {
+            match node {
+                TreeNode::Element {
+                    elem,
+                    loc,
+                    children,
+                    ..
+                } => {
+                    if let Some(inner_eq) = elem.to_packed::<EquationElem>() {
+                        let ch = self.scoped_style_chain(Some(*loc));
+                        if inner_eq.block.get(ch) {
+                            return Some((inner_eq, *loc, children.as_slice()));
+                        }
+                    }
+                    if elem.is::<GridElem>()
+                        || elem.is::<GridCell>()
+                        || elem.is::<BlockElem>()
+                        || elem.is::<AlignElem>()
+                        || elem.is::<PadElem>()
+                        || elem.elem().name() == "context"
+                        || elem.is::<PdfMarkerTag>()
+                    {
+                        if let Some(found) = self.find_nested_block_equation(children) {
+                            return Some(found);
+                        }
+                    }
+                }
+                TreeNode::Group { children, .. } => {
+                    if let Some(found) = self.find_nested_block_equation(children) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn has_nested_left_align(&self, nodes: &[TreeNode]) -> bool {
+        for node in nodes {
+            match node {
+                TreeNode::Element {
+                    elem,
+                    loc,
+                    children,
+                    ..
+                } => {
+                    if elem.is::<GridElem>()
+                        || elem.is::<GridCell>()
+                        || elem.is::<BlockElem>()
+                        || elem.is::<AlignElem>()
+                        || elem.is::<PadElem>()
+                    {
+                        if self
+                            .scoped_style_chain(Some(*loc))
+                            .get(AlignElem::alignment)
+                            .x()
+                            == Some(HAlignment::Left)
+                        {
+                            return true;
+                        }
+                    }
+                    if elem.is::<EquationElem>()
+                        || elem.is::<GridElem>()
+                        || elem.is::<GridCell>()
+                        || elem.is::<BlockElem>()
+                        || elem.is::<AlignElem>()
+                        || elem.is::<PadElem>()
+                        || elem.elem().name() == "context"
+                        || elem.is::<PdfMarkerTag>()
+                    {
+                        if self.has_nested_left_align(children) {
+                            return true;
+                        }
+                    }
+                }
+                TreeNode::Group { children, .. } => {
+                    if self.has_nested_left_align(children) {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     pub(crate) fn extract_equation(
         &mut self,
         eq: &Packed<EquationElem>,
         loc: Location,
         children: &[TreeNode],
     ) -> EquationIr {
-        let chain = self.scoped_style_chain(Some(loc));
-        let is_block = eq.block.get(chain);
-        let cfg_numbering = eq.numbering.get_cloned(chain);
-        let number_span = (is_block && cfg_numbering.is_some() && !eq.span().is_detached())
-            .then_some(eq.span());
-        let number_align_x = eq
+        let outer_chain = self.scoped_style_chain(Some(loc));
+        let outer_is_block = eq.block.get(outer_chain);
+        let nested_inner = if outer_is_block {
+            self.find_nested_block_equation(children)
+        } else {
+            None
+        };
+        let (target_eq, _target_loc, target_children, target_chain) =
+            if let Some((inner_eq, inner_loc, inner_children)) = nested_inner {
+                (
+                    inner_eq,
+                    inner_loc,
+                    inner_children,
+                    self.scoped_style_chain(Some(inner_loc)),
+                )
+            } else {
+                (eq, loc, children, outer_chain)
+            };
+
+        let is_block = outer_is_block;
+        let cfg_numbering = target_eq.numbering.get_cloned(target_chain);
+        let number_span = (is_block && cfg_numbering.is_some() && !target_eq.span().is_detached())
+            .then_some(target_eq.span());
+        let number_align_x = target_eq
             .number_align
-            .get(chain)
+            .get(target_chain)
             .x()
             .unwrap_or(OuterHAlignment::End);
+        let eq_file_id = eq.span().id().or_else(|| target_eq.span().id());
         let located_number = if is_block {
             Self::locate_equation_number(
-                children,
+                target_children,
                 number_span,
-                eq.span().id(),
+                eq_file_id,
                 number_align_x,
                 cfg_numbering.is_some(),
             )
@@ -73,12 +185,13 @@ impl<'a> ExtractorContext<'a> {
         let excluded_nodes = located_number
             .as_ref()
             .map_or(&empty_excluded, |loc_num| &loc_num.excluded_nodes);
-        let mut typo = Self::resolve_equation_typography(children, chain, excluded_nodes);
+        let mut typo =
+            Self::resolve_equation_typography(target_children, target_chain, excluded_nodes);
         if let Some(ref loc_num) = located_number {
             typo.number = loc_num.runs.clone();
         }
         let measured_bbox = Self::measure_equation_bbox(
-            children,
+            target_children,
             is_block,
             typo.max_glyph_pt.unwrap_or(typo.context_font_size_pt),
             excluded_nodes,
@@ -87,8 +200,8 @@ impl<'a> ExtractorContext<'a> {
         let body = extract_equation_math_nodes(
             self.compiled,
             self.world,
-            eq,
-            chain,
+            target_eq,
+            target_chain,
             Some(typo.context_font_size_pt),
             typo.math_font.as_deref(),
             typo.cjk_font.as_deref(),
@@ -117,8 +230,37 @@ impl<'a> ExtractorContext<'a> {
         let source_text = self
             .compiled
             .source_snippet(self.world, eq.span())
-            .unwrap_or_else(|| eq.body.plain_text().to_string());
-        let bookmark = self.anchors.bookmarks.get(&loc).cloned();
+            .unwrap_or_else(|| target_eq.body.plain_text().to_string());
+        let bookmark = nested_inner
+            .and_then(|(_, iloc, _)| self.anchors.bookmarks.get(&iloc).cloned())
+            .or_else(|| self.anchors.bookmarks.get(&loc).cloned());
+
+        let (align, left_indent_pt) = if is_block {
+            let is_explicit_left = target_chain.get(AlignElem::alignment).x()
+                == Some(HAlignment::Left)
+                || outer_chain.get(AlignElem::alignment).x() == Some(HAlignment::Left)
+                || Self::find_explicit_align_elem(children) == Some(HAlignIr::Left)
+                || self.has_nested_left_align(children);
+            if is_explicit_left {
+                let left_ref = self
+                    .scope
+                    .active_group_bounds_pt
+                    .map_or(self.layout.content_left_pt, |(l, _)| l);
+                let avail_w = self.current_available_width_pt().max(60.0);
+                let min_eq_x = Self::measure_equation_min_x(
+                    target_children,
+                    typo.max_glyph_pt.unwrap_or(typo.context_font_size_pt),
+                    excluded_nodes,
+                );
+                let indent = min_eq_x
+                    .map_or(0.0, |mx| (mx - left_ref).clamp(0.0, avail_w * 0.5));
+                (HAlignIr::Left, if indent >= 2.0 { indent } else { 0.0 })
+            } else {
+                (HAlignIr::Center, 0.0)
+            }
+        } else {
+            (HAlignIr::Center, 0.0)
+        };
 
         // Extract resolved equation number (e.g. `(1)`, `(4.1)`) from laid-out `children`
         // or from the active `#set math.equation(numbering: ...)` pattern.
@@ -170,6 +312,8 @@ impl<'a> ExtractorContext<'a> {
             math_font_family: typo.math_font,
             bookmark,
             font_size_pt: Some((base_font_pt * 2.0).round() / 2.0),
+            align,
+            left_indent_pt,
             layout_metrics,
         }
     }
@@ -243,6 +387,36 @@ impl<'a> ExtractorContext<'a> {
                 _ => {}
             }
         }
+    }
+
+    fn measure_equation_min_x(
+        nodes: &[TreeNode],
+        ref_font_pt: f64,
+        excluded_nodes: &HashSet<usize>,
+    ) -> Option<f64> {
+        let mut min_x = f64::INFINITY;
+        let mut min_y = f64::INFINITY;
+        let mut max_x = f64::NEG_INFINITY;
+        let mut max_y = f64::NEG_INFINITY;
+        let mut first_page_idx: Option<usize> = None;
+        let mut last_text_pos: Option<(f64, f64)> = None;
+        let mut wrapped_inline = false;
+
+        Self::accumulate_equation_bbox(
+            nodes,
+            Point::zero(),
+            true,
+            ref_font_pt.max(6.0),
+            excluded_nodes,
+            &mut first_page_idx,
+            &mut last_text_pos,
+            &mut wrapped_inline,
+            &mut min_x,
+            &mut min_y,
+            &mut max_x,
+            &mut max_y,
+        );
+        min_x.is_finite().then_some(min_x)
     }
 
     /// Measure the tight bounding box `(width_pt, height_pt)` of an equation from its
@@ -758,6 +932,52 @@ $ x + y = z $
             width_pt < 100.0,
             "left label must be excluded from equation bbox width_pt: {}",
             width_pt
+        );
+    }
+
+    #[test]
+    fn nested_i_figured_and_indented_grid_equation_preserves_number_and_left_indent() {
+        let tmpl = r#"
+#let i_fig(it) = {
+  if not it.block or it.numbering != none { return it }
+  let inner = math.equation(it.body, block: true, numbering: n => "(2." + str(n) + ")")
+  [#inner #label("eqt:" + str(it.label))]
+}
+#let show_deg(it) = {
+  if not it.block or it.numbering == none { return it }
+  set align(left)
+  grid(columns: (4em, 100% - 4em), h(4em), it)
+}
+"#;
+        let main = r#"
+#import "tmpl.typ": i_fig, show_deg
+#set page(width: 400pt, height: 200pt, margin: 40pt)
+#set text(size: 12pt)
+#show math.equation.where(block: true): i_fig
+#show math.equation.where(block: true): show_deg
+$ alpha + beta = gamma $ <eqexample>
+见式 @eqt:eqexample。
+"#;
+        let world = TypstWorld::from_virtual_main("main.typ", main, None)
+            .expect("virtual main")
+            .with_virtual_only(true);
+        world.add_virtual_file("tmpl.typ", tmpl).expect("add tmpl");
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let eq = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::EquationBlock(eq) => Some(eq),
+                _ => None,
+            })
+            .expect("expected block equation");
+        assert_eq!(eq.numbering_text.as_deref(), Some("(2.1)"));
+        assert_eq!(eq.align, ir::HAlignIr::Left);
+        assert!(
+            eq.left_indent_pt >= 40.0 && eq.left_indent_pt <= 56.0,
+            "expected ~48pt (4em) left indent, got {}",
+            eq.left_indent_pt
         );
     }
 }

@@ -193,8 +193,20 @@ impl<'a> DocxWriter<'a> {
                     BlockNode::Outline { title, entries } => {
                         self.render_outline(title.as_deref(), entries, nb.collapse_before, out);
                     }
-                    BlockNode::Bibliography { title, entries } => {
-                        self.render_bibliography(title.as_deref(), entries, nb.collapse_before, out);
+                    BlockNode::Bibliography {
+                        title,
+                        title_bookmark,
+                        title_align,
+                        entries,
+                    } => {
+                        self.render_bibliography(
+                            title.as_deref(),
+                            title_bookmark.as_deref(),
+                            *title_align,
+                            entries,
+                            nb.collapse_before,
+                            out,
+                        );
                     }
                     BlockNode::HorizontalRule {
                         id,
@@ -368,8 +380,20 @@ impl<'a> DocxWriter<'a> {
             BlockNode::Outline { title, entries } => {
                 self.render_outline(title.as_deref(), entries, false, out);
             }
-            BlockNode::Bibliography { title, entries } => {
-                self.render_bibliography(title.as_deref(), entries, false, out);
+            BlockNode::Bibliography {
+                title,
+                title_bookmark,
+                title_align,
+                entries,
+            } => {
+                self.render_bibliography(
+                    title.as_deref(),
+                    title_bookmark.as_deref(),
+                    *title_align,
+                    entries,
+                    false,
+                    out,
+                );
             }
             BlockNode::HorizontalRule {
                 id,

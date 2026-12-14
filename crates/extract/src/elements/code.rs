@@ -443,3 +443,46 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn table_wrapped_show_raw_extracts_as_styled_table_not_flat_codeblock() {
+        let src = r#"
+#set page(paper: "a4", margin: 2cm)
+#show raw.where(block: true): it => block(fill: luma(250), stroke: 0.6pt + luma(200), width: 100%)[
+  #table(
+    columns: (auto, 10pt, 1fr),
+    stroke: none,
+    ..it.lines.enumerate().map(((i, l)) => ([#str(i + 1)], none, l)).flatten()
+  )
+]
+```rust
+fn main() {
+    println!("hello world");
+}
+```
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        fn find_table(blocks: &[BlockNode]) -> bool {
+            blocks.iter().any(|b| match b {
+                BlockNode::Table(t) => t.rows.len() == 3 && t.cols.len() >= 2,
+                BlockNode::Container(c) => find_table(&c.body),
+                BlockNode::ShapeBlock(s) => find_table(&s.body),
+                _ => false,
+            })
+        }
+        assert!(
+            find_table(&doc.blocks),
+            "expected table-wrapped show raw (codelst pattern) to preserve 3-row table: {:?}",
+            doc.blocks
+        );
+    }
+}

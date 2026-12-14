@@ -99,25 +99,102 @@ impl<'a> ExtractorContext<'a> {
             }
             if list_level == 0
                 && self.scope.active_group_bounds_pt.is_none()
-                && let Some((consumed, run_page_idx, placed_block)) =
+                && let Some((consumed, run_page_idx, mut placed_block)) =
                     self.try_extract_placed_page_run(&nodes[idx..], list_level, inherited_align)
             {
-                blocks.push(placed_block);
-                if self.should_insert_pagebreak_after_placed_run(&nodes[idx + consumed..], run_page_idx)
-                    && !matches!(blocks.last(), Some(BlockNode::PageBreak))
+                let will_pagebreak = self.should_insert_pagebreak_after_placed_run(
+                    &nodes[idx + consumed..],
+                    run_page_idx,
+                );
+                let next_is_break = self
+                    .peek_next_non_ignorable_node(&nodes[idx + consumed..])
+                    .is_some_and(|n| {
+                        matches!(
+                            n,
+                            TreeNode::Element { elem, .. }
+                                if elem.is::<typst::layout::PagebreakElem>()
+                                    || elem.is::<typst::layout::ColbreakElem>()
+                        )
+                    });
+                let has_same_page_flow = !will_pagebreak
+                    && !next_is_break
+                    && self
+                        .peek_next_non_ignorable_node(&nodes[idx + consumed..])
+                        .is_some();
+                if has_same_page_flow
+                    && let BlockNode::Paragraph { content, .. } = &mut placed_block
                 {
+                    for inl in content.iter_mut() {
+                        match inl {
+                            ir::InlineNode::ImageInline(img) => img.placed_behind_text = true,
+                            ir::InlineNode::ShapeInline(sh) if sh.body.is_empty() => {
+                                sh.placed_behind_text = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                blocks.push(placed_block);
+                if will_pagebreak && !matches!(blocks.last(), Some(BlockNode::PageBreak)) {
                     blocks.push(BlockNode::PageBreak);
                 }
                 idx += consumed;
                 continue;
             }
             let before_len = blocks.len();
+            let only_placed_before = list_level == 0
+                && self.scope.active_region_height_pt.is_none()
+                && self.scope.active_group_bounds_pt.is_none()
+                && blocks.iter().any(Self::is_zero_flow_placed_carrier)
+                && blocks
+                    .iter()
+                    .all(|b| Self::is_zero_flow_placed_carrier(b) || matches!(b, BlockNode::PageBreak));
             self.extract_block_from_node(node, &mut blocks, list_level, inherited_align);
             if blocks.len() > before_len {
                 let single_slice = std::slice::from_ref(node);
                 let first_y = self.nodes_first_page_top_y(single_slice);
                 let last_y = self.nodes_last_page_bottom_y(single_slice);
-                block_source_spans.push((blocks.len() - 1, first_y, last_y));
+                let mut span_idx = blocks.len() - 1;
+                if only_placed_before
+                    && let Some((_, top_y, _)) = first_y
+                    && !matches!(blocks[before_len], BlockNode::PageBreak)
+                    && !matches!(
+                        &blocks[before_len],
+                        BlockNode::Paragraph { content, style, .. }
+                            if content.is_empty() && style.line_spacing_pt.is_some()
+                    )
+                {
+                    let page_va_top = self
+                        .scoped_style_chain(None)
+                        .get(typst::layout::AlignElem::alignment)
+                        .y()
+                        .is_none_or(|y| y == typst::layout::VAlignment::Top);
+                    let existing_before = match &blocks[before_len] {
+                        BlockNode::Paragraph { style, .. } => style.space_before_pt,
+                        _ => 0.0,
+                    };
+                    let top_gap = (top_y - self.layout.content_top_pt - existing_before).max(0.0);
+                    let max_gap = self.current_page_content_height_pt() * 0.85;
+                    if page_va_top && (8.0..max_gap).contains(&top_gap) {
+                        blocks.insert(
+                            before_len,
+                            BlockNode::Paragraph {
+                                id: ir::NodeId::UNSET,
+                                content: Vec::new(),
+                                style: ir::ParagraphStyleIr {
+                                    line_spacing_pt: Some(top_gap),
+                                    space_before_pt: 0.0,
+                                    space_after_pt: 0.0,
+                                    resolved_font_size_pt: None,
+                                    ..Default::default()
+                                },
+                                bookmark: None,
+                            },
+                        );
+                        span_idx += 1;
+                    }
+                }
+                block_source_spans.push((span_idx, first_y, last_y));
             }
             idx += 1;
         }

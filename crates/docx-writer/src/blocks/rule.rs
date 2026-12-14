@@ -21,10 +21,15 @@ impl<'a> DocxWriter<'a> {
     ) {
         let sz = ((stroke.thickness_pt * 8.0).round() as u32).clamp(2, 96);
         let val = Self::dash_to_w_border_val(&stroke.dash);
-        let content_w_pt = (self.current_setup.width_pt
-            - self.current_setup.margin_left_pt
-            - self.current_setup.margin_right_pt)
-            .max(72.0);
+        let content_w_pt = self
+            .active_cell_width_pt
+            .unwrap_or_else(|| {
+                (self.current_setup.width_pt
+                    - self.current_setup.margin_left_pt
+                    - self.current_setup.margin_right_pt)
+                    .max(72.0)
+            })
+            .max(12.0);
         let ind_xml = if length_pt > 1.0 && length_pt < content_w_pt - 2.0 {
             let gap_pt = (content_w_pt - length_pt).max(0.0);
             match align {
@@ -54,7 +59,12 @@ impl<'a> DocxWriter<'a> {
         } else {
             self.doc.solved_before_dxa(id).unwrap_or(60)
         };
-        let after_dxa = self.doc.solved_after_dxa(id).unwrap_or(80);
+        let default_after_dxa = if self.active_cell_width_pt.is_some() {
+            20
+        } else {
+            80
+        };
+        let after_dxa = self.doc.solved_after_dxa(id).unwrap_or(default_after_dxa);
         let _ = write!(
             out,
             r#"<w:p><w:pPr><w:pBdr><w:bottom w:val="{val}" w:sz="{sz}" w:space="0" w:color="{}"/></w:pBdr>{ind_xml}<w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="20" w:lineRule="exact"/>{}</w:pPr></w:p>"#,

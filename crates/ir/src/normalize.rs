@@ -210,7 +210,15 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
                         table.intern(bm);
                     }
                 }
-                BlockNode::Bibliography { title, entries } => {
+                BlockNode::Bibliography {
+                    title,
+                    title_bookmark,
+                    entries,
+                    ..
+                } => {
+                    if let Some(bm) = title_bookmark {
+                        table.intern(bm);
+                    }
                     if let Some(t) = title {
                         collect_defs_in_inlines(t, table);
                     }
@@ -313,7 +321,12 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
                         table.rewrite_opt(&mut entry.target_bookmark);
                     }
                 }
-                BlockNode::Bibliography { entries, .. } => {
+                BlockNode::Bibliography {
+                    title_bookmark,
+                    entries,
+                    ..
+                } => {
+                    table.rewrite_opt(title_bookmark);
                     for entry in entries {
                         table.rewrite_opt(&mut entry.bookmark);
                     }
@@ -931,7 +944,7 @@ where
                 visit_inlines_block_lists_mut(&mut entry.page_inlines, f);
             }
         }
-        BlockNode::Bibliography { title, entries } => {
+        BlockNode::Bibliography { title, entries, .. } => {
             if let Some(t) = title {
                 visit_inlines_block_lists_mut(t, f);
             }
@@ -1023,7 +1036,7 @@ where
                         visit_inline_list_recursive_mut(&mut entry.page_inlines, f);
                     }
                 }
-                BlockNode::Bibliography { title, entries } => {
+                BlockNode::Bibliography { title, entries, .. } => {
                     if let Some(t) = title {
                         visit_inline_list_recursive_mut(t, f);
                     }

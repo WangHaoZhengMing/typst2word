@@ -603,7 +603,7 @@ fn blocks_have_cjk(blocks: &[BlockNode]) -> bool {
                     .iter()
                     .any(|e| inlines_have_cjk(&e.title) || inlines_have_cjk(&e.page_inlines))
         }
-        BlockNode::Bibliography { title, entries } => {
+        BlockNode::Bibliography { title, entries, .. } => {
             title.as_deref().is_some_and(inlines_have_cjk)
                 || entries.iter().any(|e| inlines_have_cjk(&e.content))
         }

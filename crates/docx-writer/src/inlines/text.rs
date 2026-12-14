@@ -122,7 +122,32 @@ pub(crate) fn render_text_run_xml_with_spacing(
     extra_char_spacing_dxa: Option<i32>,
     out: &mut String,
 ) {
+    render_text_run_xml_with_spacing_trimmed(run, extra_char_spacing_dxa, false, out);
+}
+
+pub(crate) fn render_text_run_xml_with_spacing_trimmed(
+    run: &TextRunIr,
+    extra_char_spacing_dxa: Option<i32>,
+    trim_trailing_tracking: bool,
+    out: &mut String,
+) {
     if run.text.is_empty() {
+        return;
+    }
+    if trim_trailing_tracking
+        && extra_char_spacing_dxa.is_none()
+        && run.tracking_pt.is_some_and(|t| t > 0.05)
+        && let Some((last_idx, _)) = run.text.char_indices().next_back()
+    {
+        if last_idx > 0 {
+            let mut head = run.clone();
+            head.text.truncate(last_idx);
+            render_text_run_xml_with_spacing_trimmed(&head, None, false, out);
+        }
+        let mut tail = run.clone();
+        tail.text = run.text[last_idx..].to_string();
+        tail.tracking_pt = None;
+        render_text_run_xml_with_spacing_trimmed(&tail, None, false, out);
         return;
     }
     out.push_str("<w:r>");
@@ -134,7 +159,31 @@ pub(crate) fn render_text_run_xml_with_spacing(
 
 impl<'a> DocxWriter<'a> {
     pub(crate) fn render_text_run(&self, run: &TextRunIr, out: &mut String) {
+        self.render_text_run_trimmed(run, false, out);
+    }
+
+    pub(crate) fn render_text_run_trimmed(
+        &self,
+        run: &TextRunIr,
+        trim_trailing_tracking: bool,
+        out: &mut String,
+    ) {
         if run.text.is_empty() {
+            return;
+        }
+        if trim_trailing_tracking
+            && run.tracking_pt.is_some_and(|t| t > 0.05)
+            && let Some((last_idx, _)) = run.text.char_indices().next_back()
+        {
+            if last_idx > 0 {
+                let mut head = run.clone();
+                head.text.truncate(last_idx);
+                self.render_text_run_trimmed(&head, false, out);
+            }
+            let mut tail = run.clone();
+            tail.text = run.text[last_idx..].to_string();
+            tail.tracking_pt = None;
+            self.render_text_run_trimmed(&tail, false, out);
             return;
         }
         out.push_str("<w:r>");

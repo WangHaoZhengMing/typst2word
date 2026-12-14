@@ -113,6 +113,111 @@ impl<'a> DocxWriter<'a> {
                 }
                 out.push_str("</w:p></w:tc></w:tr></w:tbl>");
             }
+            EquationBlockConstruct::LeftNumberedTwoColumnRow {
+                total_dxa,
+                content_dxa,
+                num_dxa,
+                indent_left_dxa,
+                before_dxa,
+                after_dxa,
+                num_half_pts,
+                number_text,
+            } => {
+                let ind_xml = if indent_left_dxa > 0 {
+                    format!(r#"<w:ind w:left="{indent_left_dxa}"/>"#)
+                } else {
+                    String::new()
+                };
+                let _ = write!(
+                    out,
+                    concat!(
+                        r#"<w:tbl><w:tblPr>"#,
+                        r#"<w:tblW w:w="{total_dxa}" w:type="dxa"/>"#,
+                        r#"<w:tblBorders>"#,
+                        r#"<w:top w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"<w:left w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"<w:bottom w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"<w:right w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"<w:insideH w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"<w:insideV w:val="none" w:sz="0" w:space="0" w:color="auto"/>"#,
+                        r#"</w:tblBorders>"#,
+                        r#"<w:tblCellMar>"#,
+                        r#"<w:top w:w="0" w:type="dxa"/><w:left w:w="0" w:type="dxa"/>"#,
+                        r#"<w:bottom w:w="0" w:type="dxa"/><w:right w:w="0" w:type="dxa"/>"#,
+                        r#"</w:tblCellMar>"#,
+                        r#"</w:tblPr>"#,
+                        r#"<w:tblGrid><w:gridCol w:w="{content_dxa}"/><w:gridCol w:w="{num_dxa}"/></w:tblGrid>"#,
+                        r#"<w:tr><w:trPr><w:cantSplit/></w:trPr>"#,
+                        r#"<w:tc><w:tcPr><w:tcW w:w="{content_dxa}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>"#,
+                        r#"<w:p><w:pPr><w:jc w:val="left"/>{ind_xml}<w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="{num_half_pts}"/><w:szCs w:val="{num_half_pts}"/></w:rPr></w:pPr>"#,
+                    ),
+                    total_dxa = total_dxa,
+                    content_dxa = content_dxa,
+                    num_dxa = num_dxa,
+                    ind_xml = ind_xml,
+                    before_dxa = before_dxa,
+                    after_dxa = after_dxa,
+                    num_half_pts = num_half_pts,
+                );
+                let bm_id = eq
+                    .bookmark
+                    .as_ref()
+                    .map(|bm| self.emit_bookmark_start(bm, out));
+                out.push_str(
+                    r#"<m:oMathPara><m:oMathParaPr><m:jc m:val="left"/></m:oMathParaPr>"#,
+                );
+                render_equation_omml_with_font(eq, self.doc.math_font_family.as_deref(), out);
+                out.push_str("</m:oMathPara>");
+                if let Some(id) = bm_id {
+                    Self::emit_bookmark_end(id, out);
+                }
+                let _ = write!(
+                    out,
+                    concat!(
+                        r#"</w:p></w:tc>"#,
+                        r#"<w:tc><w:tcPr><w:tcW w:w="{num_dxa}" w:type="dxa"/><w:vAlign w:val="center"/></w:tcPr>"#,
+                        r#"<w:p><w:pPr><w:jc w:val="right"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="{num_half_pts}"/><w:szCs w:val="{num_half_pts}"/></w:rPr></w:pPr>"#,
+                    ),
+                    num_half_pts = num_half_pts,
+                    num_dxa = num_dxa,
+                );
+                if eq.numbering_runs.is_empty() {
+                    let _ = write!(out, r#"<w:r><w:rPr><w:sz w:val="{num_half_pts}"/><w:szCs w:val="{num_half_pts}"/></w:rPr><w:t xml:space="preserve">{}</w:t></w:r>"#, escape_xml(number_text));
+                } else {
+                    for run in &eq.numbering_runs {
+                        self.render_text_run(run, out);
+                    }
+                }
+                out.push_str("</w:p></w:tc></w:tr></w:tbl>");
+            }
+            EquationBlockConstruct::LeftDisplayParagraph {
+                indent_left_dxa,
+                before_dxa,
+                after_dxa,
+                mark_sz_half_pt,
+            } => {
+                out.push_str("<w:p><w:pPr>");
+                if indent_left_dxa > 0 {
+                    let _ = write!(out, r#"<w:ind w:left="{indent_left_dxa}"/>"#);
+                }
+                let _ = write!(
+                    out,
+                    r#"<w:jc w:val="left"/><w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="240" w:lineRule="auto"/><w:rPr><w:sz w:val="{mark_sz_half_pt}"/><w:szCs w:val="{mark_sz_half_pt}"/></w:rPr></w:pPr>"#
+                );
+                let bm_id = eq
+                    .bookmark
+                    .as_ref()
+                    .map(|bm| self.emit_bookmark_start(bm, out));
+                out.push_str(
+                    r#"<m:oMathPara><m:oMathParaPr><m:jc m:val="left"/></m:oMathParaPr>"#,
+                );
+                render_equation_omml_with_font(eq, self.doc.math_font_family.as_deref(), out);
+                out.push_str("</m:oMathPara>");
+                if let Some(id) = bm_id {
+                    Self::emit_bookmark_end(id, out);
+                }
+                out.push_str("</w:p>");
+            }
             EquationBlockConstruct::CenteredDisplayParagraph {
                 indent_left_dxa,
                 before_dxa,

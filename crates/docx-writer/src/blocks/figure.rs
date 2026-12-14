@@ -62,6 +62,11 @@ impl<'a> DocxWriter<'a> {
             caption_keep_with_next,
         );
         let eff_indent = construct.eff_indent_dxa;
+        let standalone_bm_id = if caption.is_none() {
+            bookmark.map(|bm| self.emit_bookmark_start(bm, out))
+        } else {
+            None
+        };
         match construct.caption_pos {
             CaptionPositionIr::Top => {
                 if let Some(cap) = caption {
@@ -75,6 +80,9 @@ impl<'a> DocxWriter<'a> {
                     self.render_caption_paragraph(cap, bookmark, &construct, out);
                 }
             }
+        }
+        if let Some(id) = standalone_bm_id {
+            DocxWriter::emit_bookmark_end(id, out);
         }
     }
 

@@ -2,7 +2,7 @@
 
 pub(crate) mod collect;
 
-use typst::layout::{ColbreakElem, GroupItem, LayoutElem, PagebreakElem, Point, Size};
+use typst::layout::{ColbreakElem, GridElem, GroupItem, LayoutElem, PagebreakElem, Point, Size};
 use typst::model::{EnumElem, FootnoteElem, HeadingElem, ListElem, TableElem, TermsElem};
 use typst::text::RawElem;
 use typst::visualize::{CurveElem, Geometry};
@@ -102,21 +102,48 @@ impl<'a> ExtractorContext<'a> {
         struct CanvasScan {
             disqualified: bool,
             has_table: bool,
+            has_grid: bool,
             drawable_shapes: usize,
             vector_primitives: usize,
+            outside_vector_primitives: usize,
+            has_non_horizontal_vector: bool,
             total_text_chars: usize,
         }
-        fn scan(nodes: &[TreeNode], st: &mut CanvasScan) {
+        fn scan(nodes: &[TreeNode], in_table: bool, in_grid: bool, st: &mut CanvasScan) {
             if st.disqualified {
                 return;
             }
             for node in nodes {
                 match node {
-                    TreeNode::Shape { shape, .. } => {
+                    TreeNode::Shape { shape, span, .. } => {
                         if shape.fill.is_some() || shape.stroke.is_some() {
+                            if !is_cetz_span(*span) {
+                                if in_table {
+                                    // Native `#table(...)` cell rules and fills are table typography,
+                                    // never standalone 2D vector diagram primitives.
+                                    continue;
+                                }
+                                if in_grid
+                                    && matches!(shape.geometry, Geometry::Line(delta) if delta.y.to_pt().abs() <= 0.5)
+                                {
+                                    // Horizontal underline rules (`chineseunderline`) or dividers
+                                    // inside a layout `#grid(...)` are typography, not vector plots.
+                                    continue;
+                                }
+                            }
                             st.drawable_shapes += 1;
                             if matches!(shape.geometry, Geometry::Line(_) | Geometry::Curve(_)) {
                                 st.vector_primitives += 1;
+                                if !in_table && !in_grid {
+                                    st.outside_vector_primitives += 1;
+                                }
+                                match shape.geometry {
+                                    Geometry::Curve(_) => st.has_non_horizontal_vector = true,
+                                    Geometry::Line(delta) if delta.y.to_pt().abs() > 0.5 => {
+                                        st.has_non_horizontal_vector = true;
+                                    }
+                                    _ => {}
+                                }
                             }
                         }
                     }
@@ -145,25 +172,32 @@ impl<'a> ExtractorContext<'a> {
                             st.disqualified = true;
                             return;
                         }
+                        let next_in_table = in_table || elem.is::<TableElem>();
+                        let next_in_grid = in_grid || elem.is::<GridElem>();
                         if elem.is::<TableElem>() {
                             st.has_table = true;
                         }
-                        scan(children, st);
+                        if elem.is::<GridElem>() {
+                            st.has_grid = true;
+                        }
+                        scan(children, next_in_table, next_in_grid, st);
                     }
-                    TreeNode::Group { children, .. } => scan(children, st),
+                    TreeNode::Group { children, .. } => scan(children, in_table, in_grid, st),
                     _ => {}
                 }
             }
         }
         let mut st = CanvasScan::default();
-        scan(children, &mut st);
+        scan(children, false, false, &mut st);
         // Plotting packages (e.g. Lilaq) often use a small `table` for the plot legend alongside
-        // dozens of axes/grid/curve vector primitives; only allow `TableElem` when the vector
-        // primitive count clearly establishes a 2D plot/diagram (`>= 10` lines/curves).
+        // dozens of axes/grid/curve vector primitives OUTSIDE the legend table; only allow `TableElem`
+        // when non-table vector primitives clearly establish a 2D plot/diagram (`>= 10` outside lines/curves),
+        // and reject layout `GridElem`s whose only shapes are horizontal underlines/rules.
         !st.disqualified
             && st.drawable_shapes >= 5
             && st.vector_primitives >= 3
-            && (!st.has_table || st.vector_primitives >= 10)
+            && (!st.has_table || st.outside_vector_primitives >= 10)
+            && (!st.has_grid || st.outside_vector_primitives >= 3 || st.has_non_horizontal_vector)
     }
 
     pub(crate) fn is_vector_canvas_group(group: &GroupItem, children: &[TreeNode]) -> bool {
@@ -322,5 +356,64 @@ impl<'a> ExtractorContext<'a> {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::BlockNode;
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn wide_three_line_table_with_many_strokes_stays_table_not_cetz() {
+        let src = r#"
+#set page(paper: "a4", margin: 2cm)
+#figure(
+  caption: [表 2.1 实验数据表],
+  {
+    set table.cell(stroke: (top: 0.8pt, bottom: 0.8pt, left: 0pt, right: 0pt))
+    table(
+      columns: 13,
+      ..range(13).map(i => [C#i]),
+      ..range(13).map(i => [#i]),
+      ..range(13).map(i => [#(i * 2)]),
+    )
+  }
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        assert_eq!(doc.report.cetz_canvases_count, 0, "table must not become CetzCanvas");
+        let has_table = doc.blocks.iter().any(|b| match b {
+            BlockNode::Figure { body, .. } => body.iter().any(|ib| matches!(ib, BlockNode::Table(_))),
+            BlockNode::Table(_) => true,
+            _ => false,
+        });
+        assert!(has_table, "expected 13-col table to extract as BlockNode::Table: {:?}", doc.blocks);
+    }
+
+    #[test]
+    fn underline_layout_grid_with_many_horizontal_lines_stays_table_not_cetz() {
+        let src = r#"
+#set page(paper: "a4", margin: 2cm)
+#let ul(s) = context { s; v(-4pt); line(length: 100%, stroke: 0.5pt) }
+#block(height: 300pt, grid(
+  columns: (7em, 10em, 6em, 10em),
+  row-gutter: 1em,
+  ..range(6).map(_ => ([LabelA], ul([ValA]), [LabelB], ul([ValB]))).flatten()
+))
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        assert_eq!(doc.report.cetz_canvases_count, 0, "underline grid must not become CetzCanvas");
+        assert!(
+            doc.blocks.iter().any(|b| matches!(b, BlockNode::Table(_))),
+            "expected underline grid to extract as BlockNode::Table: {:?}",
+            doc.blocks
+        );
     }
 }

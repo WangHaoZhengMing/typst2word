@@ -532,5 +532,53 @@ impl<'a> ExtractorContext<'a> {
         }
         s
     }
+}
 
+#[cfg(test)]
+mod tests {
+    use compiler::{TypstWorld, compile_world};
+    use ir::{BlockNode, InlineNode};
+
+    use crate::extract_document_ir;
+
+    #[test]
+    fn literal_newline_in_text_string_emits_linebreak_not_space() {
+        let src = r#"
+#set page(paper: "a4", margin: 2cm)
+#grid(
+  columns: (1fr,),
+  "BY\nWANG Dong-nan",
+  "Supervised by\nProf. HU Pai-qiao\n and \nAssociate Prof. SU Xi-pu",
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        let BlockNode::Paragraph { content: row0, .. } = &tbl.rows[0].cells[0].blocks[0] else {
+            panic!("expected Paragraph in row 0");
+        };
+        assert!(
+            row0.iter().any(|inl| matches!(inl, InlineNode::LineBreak)),
+            "expected LineBreak inside 'BY\\nWANG Dong-nan', got: {row0:?}"
+        );
+        let BlockNode::Paragraph { content: row1, .. } = &tbl.rows[1].cells[0].blocks[0] else {
+            panic!("expected Paragraph in row 1");
+        };
+        let lb_count = row1
+            .iter()
+            .filter(|inl| matches!(inl, InlineNode::LineBreak))
+            .count();
+        assert_eq!(
+            lb_count, 3,
+            "expected 3 LineBreaks inside 4-line string, got {lb_count}: {row1:?}"
+        );
+    }
 }

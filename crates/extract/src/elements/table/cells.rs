@@ -75,39 +75,96 @@ impl<'a> ExtractorContext<'a> {
                             let ha = spec.halign;
                             let va = spec.valign;
                             let ih = spec.is_header;
-                            let mut blks = self.with_scope(|ctx| {
-                                let table_base_x = table_left_x;
-                                ctx.scope.container_inset_pt += ins.left + ins.right + 1.0;
-                                let col_left: f64 =
-                                    table_base_x + cols.iter().take(x).map(|c| c.width_pt()).sum::<f64>();
-                                let eff_span = colspan.max(1);
-                                let gutter_pt = if grid.has_gutter && x + eff_span < num_cols {
-                                    let raw_g = (x + eff_span - 1) * 2 + 1;
-                                    match grid.cols.get(raw_g) {
-                                        Some(Sizing::Rel(rel)) => {
-                                            (Self::resolve_length_pt(rel.abs, base_font_pt)
-                                                + rel.rel.get() * avail_w_pt)
-                                                .max(0.0)
-                                        }
-                                        _ => 0.0,
+                            let col_left: f64 =
+                                table_left_x + cols.iter().take(x).map(|c| c.width_pt()).sum::<f64>();
+                            let eff_span = colspan.max(1);
+                            let gutter_pt = if grid.has_gutter && x + eff_span < num_cols {
+                                let raw_g = (x + eff_span - 1) * 2 + 1;
+                                match grid.cols.get(raw_g) {
+                                    Some(Sizing::Rel(rel)) => {
+                                        (Self::resolve_length_pt(rel.abs, base_font_pt)
+                                            + rel.rel.get() * avail_w_pt)
+                                            .max(0.0)
                                     }
+                                    _ => 0.0,
+                                }
+                            } else {
+                                0.0
+                            };
+                            let span_w: f64 = cols
+                                .iter()
+                                .skip(x)
+                                .take(eff_span)
+                                .map(|c| c.width_pt())
+                                .sum::<f64>()
+                                - gutter_pt;
+                            let mut cell_inner_w = (span_w - ins.left - ins.right).max(12.0);
+                            let promoted_box_nodes = if !is_semantic_table
+                                && fill.is_none()
+                                && !spec.borders.has_any()
+                                && let Some((box_elem, box_loc, box_children)) =
+                                    Self::try_find_sole_box_elem(cnodes)
+                            {
+                                let group_entry = box_children.iter().find_map(|c| match c {
+                                    TreeNode::Group {
+                                        group,
+                                        children: gchildren,
+                                        ..
+                                    } => Some((group, gchildren.as_slice())),
+                                    _ => None,
+                                });
+                                let (box_w_pt, box_h_pt) = if let Some((group, _)) = group_entry {
+                                    (
+                                        group.frame.size().x.to_pt(),
+                                        group.frame.size().y.to_pt(),
+                                    )
                                 } else {
-                                    0.0
+                                    let (_, _, w, h) = Self::estimate_nodes_bbox(box_children);
+                                    (w.max(0.0), h.max(0.0))
                                 };
-                                let span_w: f64 = cols
-                                    .iter()
-                                    .skip(x)
-                                    .take(eff_span)
-                                    .map(|c| c.width_pt())
-                                    .sum::<f64>()
-                                    - gutter_pt;
-                                let cell_inner_w = (span_w - ins.left - ins.right).max(12.0);
+                                let (has_tiling, props) = self
+                                    .resolve_box_elem_props(box_elem, box_loc, box_w_pt, box_h_pt);
+                                if !has_tiling
+                                    && props.is_bottom_line_only()
+                                    && props.width_pt >= (cell_inner_w - 4.0).max(12.0)
+                                    && props
+                                        .text_baseline_shift_pt
+                                        .is_none_or(|s| s.abs() <= 0.1)
+                                    && props.inset.left.abs() <= 24.0
+                                    && props.inset.right.abs() <= 24.0
+                                {
+                                    spec.borders = props.borders;
+                                    ins = ir::SidesPtIr {
+                                        top: ins.top + props.inset.top,
+                                        bottom: ins.bottom + props.inset.bottom,
+                                        left: ins.left + props.inset.left,
+                                        right: ins.right + props.inset.right,
+                                    };
+                                    cell_inner_w = (span_w - ins.left - ins.right).max(12.0);
+                                    let raw_inner =
+                                        group_entry.map_or(box_children, |(_, gc)| gc);
+                                    let (content_children, _) =
+                                        Self::split_box_bg_and_content(raw_inner);
+                                    Some(content_children)
+                                } else {
+                                    None
+                                }
+                            } else {
+                                None
+                            };
+                            let mut blks = self.with_scope(|ctx| {
+                                ctx.scope.container_inset_pt += ins.left + ins.right + 1.0;
                                 if span_w > 12.0 {
                                     ctx.scope.active_group_bounds_pt =
                                         Some((col_left, col_left + span_w));
                                     ctx.scope.active_avail_width_pt = Some(cell_inner_w);
                                 }
-                                ctx.extract_blocks_from_nodes(cnodes, 0, ha)
+                                match promoted_box_nodes.as_deref() {
+                                    Some(content_nodes) => {
+                                        ctx.extract_blocks_from_nodes(content_nodes, 0, ha)
+                                    }
+                                    None => ctx.extract_blocks_from_nodes(cnodes, 0, ha),
+                                }
                             });
                             if !is_semantic_table
                                 && fill.is_none()
@@ -216,6 +273,47 @@ impl<'a> ExtractorContext<'a> {
         }
 
         row_cells
+    }
+
+    fn try_find_sole_box_elem<'b>(
+        nodes: &'b [TreeNode],
+    ) -> Option<(&'b typst::foundations::Packed<typst::layout::BoxElem>, Location, &'b [TreeNode])> {
+        let significant: Vec<&TreeNode> = nodes
+            .iter()
+            .filter(|n| match n {
+                TreeNode::Text { text, .. } => !text.text.trim().is_empty(),
+                TreeNode::Shape { shape, .. } => {
+                    let sz = shape.geometry.bbox(None).size();
+                    sz.x.to_pt().abs() > 0.5 || sz.y.to_pt().abs() > 0.5
+                }
+                _ => true,
+            })
+            .collect();
+        let [sole] = significant.as_slice() else {
+            return None;
+        };
+        match sole {
+            TreeNode::Element {
+                elem,
+                loc,
+                children,
+                ..
+            } => {
+                if let Some(box_elem) = elem.to_packed::<typst::layout::BoxElem>() {
+                    Some((box_elem, *loc, children.as_slice()))
+                } else if elem.is::<typst::model::ParElem>()
+                    || elem.is::<typst::layout::AlignElem>()
+                    || elem.is::<typst::pdf::PdfMarkerTag>()
+                    || elem.elem().name() == "context"
+                {
+                    Self::try_find_sole_box_elem(children)
+                } else {
+                    None
+                }
+            }
+            TreeNode::Group { children, .. } => Self::try_find_sole_box_elem(children),
+            _ => None,
+        }
     }
 
     fn first_figure_or_table_y(nodes: &[TreeNode]) -> Option<f64> {

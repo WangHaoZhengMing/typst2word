@@ -5,8 +5,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::{ColorHex, NodeId, TextRunIr};
+use crate::{ColorHex, HAlignIr, NodeId, TextRunIr};
 use crate::reference_layout::EquationLayoutMetricsIr;
+
+fn default_eq_align() -> HAlignIr {
+    HAlignIr::Center
+}
 
 /// Mathematical equation IR.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -31,6 +35,12 @@ pub struct EquationIr {
     /// Base Typst font size in points.
     #[serde(default)]
     pub font_size_pt: Option<f64>,
+    /// Horizontal alignment for block equations (`Center` by default).
+    #[serde(default = "default_eq_align")]
+    pub align: HAlignIr,
+    /// Left indentation (`pt`) for left-aligned block equations.
+    #[serde(default)]
+    pub left_indent_pt: f64,
     /// Reference layout measurements from Typst's laid-out frame.
     #[serde(default, alias = "pdf_metrics")]
     pub layout_metrics: EquationLayoutMetricsIr,
