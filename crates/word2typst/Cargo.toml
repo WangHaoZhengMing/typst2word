@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "word2typst"
+version = "0.1.0"
+edition = "2024"
+description = "LLM-assisted Word (.docx) to Typst converter: emits clean compilable Typst drafts plus structured style/semantic context for LLMs."
+
+[dependencies]
+roxmltree = "0.21.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+zip = { version = "9.4.2", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3.8"

@@ -14,3 +14,4 @@ __pycache__/
 /web/dist/
 /web/src/lib/wasm-pkg/
 test.typ
+.agents/skills/docx-ooxml-inspect/bin/ooxml-typst
