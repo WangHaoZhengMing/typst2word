@@ -35,7 +35,7 @@ impl<'a> ExtractorContext<'a> {
         list_level: usize,
         inherited_align: HAlignIr,
     ) -> Vec<BlockNode> {
-        let coalesced_storage = Self::coalesce_split_table_fragments(nodes);
+        let coalesced_storage = crate::elements::table::coalesce_split_table_fragments(nodes);
         let nodes = coalesced_storage.as_deref().unwrap_or(nodes);
         let mut blocks = Vec::new();
         let mut stray_inlines: Vec<TreeNode> = Vec::new();

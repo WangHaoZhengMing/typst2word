@@ -182,6 +182,58 @@ impl<'a> ExtractorContext<'a> {
         out
     }
 
+    /// Execute `f` with `id` pushed onto `layout.parent_node_stack`, guaranteeing balanced pop
+    /// on all exit paths (including early returns).
+    #[inline]
+    pub(crate) fn with_parent_node<R>(&mut self, id: NodeId, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.layout.parent_node_stack.push(id);
+        let out = f(self);
+        self.layout.parent_node_stack.pop();
+        out
+    }
+
+    /// Resolve the enclosing horizontal `(left_bound_pt, right_bound_pt)` for an item at
+    /// `ref_x` with width `width_pt`, snapping to the active multi-column track when inside
+    /// a multi-column flow.
+    pub(crate) fn resolve_horizontal_bounds_pt(&self, ref_x: f64, width_pt: f64) -> (f64, f64) {
+        let col_w = self.current_column_width_pt();
+        let (col_count, col_gutter) = self.layout.active_columns;
+        if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
+            if col_count > 1 && ref_x >= gl - 4.0 && width_pt <= col_w + 12.0 {
+                let col_idx = (((ref_x - gl + 4.0).max(0.0)) / (col_w + col_gutter).max(1.0))
+                    .floor() as usize;
+                let cl = gl + (col_idx.min(col_count - 1) as f64) * (col_w + col_gutter);
+                (cl, cl + col_w)
+            } else {
+                (gl, gr.max(gl + 40.0))
+            }
+        } else if col_count > 1
+            && ref_x >= self.layout.content_left_pt - 4.0
+            && width_pt <= col_w + 12.0
+        {
+            let col_idx = (((ref_x - self.layout.content_left_pt + 4.0).max(0.0))
+                / (col_w + col_gutter).max(1.0))
+            .floor() as usize;
+            let cl = self.layout.content_left_pt
+                + (col_idx.min(col_count - 1) as f64) * (col_w + col_gutter);
+            (cl, cl + col_w)
+        } else {
+            (self.layout.content_left_pt, self.layout.content_right_pt)
+        }
+    }
+
+    /// Detect untagged soft `#pad(...)` horizontal offset (full-bleed negative outdent or
+    /// modest positive left indent) relative to `left_bound`.
+    #[inline]
+    pub(crate) fn detect_untagged_pad_offset_pt(origin_x: f64, left_bound: f64) -> f64 {
+        let raw_off = origin_x - left_bound;
+        if (-144.0..=-1.5).contains(&raw_off) || (2.0..=48.0).contains(&raw_off) {
+            raw_off
+        } else {
+            0.0
+        }
+    }
+
     pub(crate) fn current_column_width_pt(&self) -> f64 {
         let full_w = (self.layout.content_right_pt - self.layout.content_left_pt).max(100.0);
         let (count, gutter_pt) = self.layout.active_columns;

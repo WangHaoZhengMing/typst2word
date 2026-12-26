@@ -1,17 +1,26 @@
 //! `table` / `grid` -> `BlockNode::Table` (column/row sizing, spans, borders, fills, insets).
 
 mod cells;
+mod fragments;
 mod geometry;
+mod grid_view;
+mod postprocess;
 mod props;
 
 use std::collections::HashMap;
 
-use typst::foundations::Content;
+use typst::foundations::{Content, Smart};
 use typst::introspection::Location;
-use typst::layout::grid::resolve::{CellGrid, Entry};
-use typst::layout::{Point, Size, Sizing};
+use typst::layout::grid::resolve::CellGrid;
+use typst::layout::{AlignElem, Point, Size, Sizing};
 use typst::syntax::Span;
 
+pub(crate) use fragments::coalesce_split_table_fragments;
+pub(crate) use props::collect_table_cell_nodes;
+
+use self::cells::RowExtractContext;
+use self::geometry::{TableAlignmentInput, resolve_table_alignment};
+use self::grid_view::GridView;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{HAlignIr, SemanticRoleIr, TableIr, TableKindIr, TableRowIr};
@@ -43,9 +52,7 @@ impl<'a> ExtractorContext<'a> {
     ) -> Option<TableIr> {
         let is_semantic_table = kind == TableKindIr::SemanticTable;
         let grid = cell_grid?;
-        let num_cols = grid.non_gutter_column_count();
-        let num_rows = grid.non_gutter_row_count();
-        if num_cols == 0 || num_rows == 0 {
+        if grid.non_gutter_column_count() == 0 || grid.non_gutter_row_count() == 0 {
             return None;
         }
 
@@ -61,86 +68,206 @@ impl<'a> ExtractorContext<'a> {
                 .is_some_and(|o| matches!(o.role, Some(SemanticRoleIr::Quote)))
         });
         let table_id = self.alloc_node_with_fragments(span, loc_opt, Some(role), children);
-        self.layout.parent_node_stack.push(table_id);
 
-        // 1. Collect laid-out non-repeated cell nodes keyed by `(x, y)` (non-gutter indices).
-        let factor = if grid.has_gutter { 2 } else { 1 };
-        let mut cell_nodes_map: CellNodeMap = HashMap::new();
-        Self::collect_table_cell_nodes(children, &mut cell_nodes_map);
+        self.with_parent_node(table_id, |ctx| {
+            // 1. Collect laid-out non-repeated cell nodes keyed by `(x, y)` (non-gutter indices).
+            let mut cell_nodes_map: CellNodeMap = HashMap::new();
+            collect_table_cell_nodes(children, &mut cell_nodes_map);
 
-        let (bbox_x, _, bbox_w, _) = Self::estimate_nodes_bbox(children);
-        let table_origin_x = match children {
-            [TreeNode::Group { pos: gpos, .. }] => gpos.x.to_pt(),
-            _ => pos.x.to_pt(),
-        };
-        let col_w = self.current_column_width_pt();
-        let (col_count, col_gutter) = self.layout.active_columns;
-        let ref_x = if bbox_w > 0.5 && bbox_x.is_finite() {
-            bbox_x.min(table_origin_x)
-        } else {
-            table_origin_x
-        };
-        let (left_bound, right_bound) = if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
-            if col_count > 1 && ref_x >= gl - 4.0 && bbox_w <= col_w + 12.0 {
-                let col_idx = (((ref_x - gl + 4.0).max(0.0)) / (col_w + col_gutter).max(1.0))
-                    .floor() as usize;
-                let cl = gl + (col_idx.min(col_count - 1) as f64) * (col_w + col_gutter);
-                (cl, cl + col_w)
+            let (bbox_x, _, bbox_w, _) = Self::estimate_nodes_bbox(children);
+            let table_origin_x = match children {
+                [TreeNode::Group { pos: gpos, .. }] => gpos.x.to_pt(),
+                _ => pos.x.to_pt(),
+            };
+            let ref_x = if bbox_w > 0.5 && bbox_x.is_finite() {
+                bbox_x.min(table_origin_x)
             } else {
-                (gl, gr.max(gl + 40.0))
-            }
-        } else if col_count > 1 && ref_x >= self.layout.content_left_pt - 4.0 && bbox_w <= col_w + 12.0 {
-            let col_idx = (((ref_x - self.layout.content_left_pt + 4.0).max(0.0))
-                / (col_w + col_gutter).max(1.0))
-            .floor() as usize;
-            let cl = self.layout.content_left_pt
-                + (col_idx.min(col_count - 1) as f64) * (col_w + col_gutter);
-            (cl, cl + col_w)
-        } else {
-            (self.layout.content_left_pt, self.layout.content_right_pt)
-        };
+                table_origin_x
+            };
+            let (left_bound, right_bound) = ctx.resolve_horizontal_bounds_pt(ref_x, bbox_w);
 
-        // Block-level `#align(center/right)[#table(...)]` / `#set align(center)` realizes as a
-        // style on the element's `StyleChain` (without an enclosing `AlignElem` tag), so honor
-        // `AlignElem::alignment` when the caller only inherited `Left`.
-        let eff_inherited_align = if inherited_align == HAlignIr::Left {
-            let chain = self.scoped_style_chain(loc_opt);
-            let (style_align, _) = Self::alignment_to_ir(typst::foundations::Smart::Custom(
-                chain.get(typst::layout::AlignElem::alignment),
-            ));
-            if matches!(style_align, HAlignIr::Center | HAlignIr::Right) {
-                style_align
+            // Block-level `#align(center/right)[#table(...)]` / `#set align(center)` realizes on
+            // the element's `StyleChain` (without an enclosing `AlignElem` tag), so honor
+            // `AlignElem::alignment` when the caller only inherited `Left`.
+            let eff_inherited_align = if inherited_align == HAlignIr::Left {
+                let chain = ctx.scoped_style_chain(loc_opt);
+                let (style_align, _) =
+                    Self::alignment_to_ir(Smart::Custom(chain.get(AlignElem::alignment)));
+                if matches!(style_align, HAlignIr::Center | HAlignIr::Right) {
+                    style_align
+                } else {
+                    inherited_align
+                }
             } else {
                 inherited_align
-            }
-        } else {
-            inherited_align
-        };
+            };
 
-        // Capture untagged soft `#pad(...)` horizontal offsets (e.g. full-bleed `#pad(x: -36pt)`
-        // slide header/footer grids or `#pad(left: ...)` inside `#show` / `context`).
-        let untagged_pad_offset_pt = if eff_inherited_align == HAlignIr::Left
-            && self.scope.container_inset_pt <= 0.1
-            && list_level == 0
-            && !in_quote
-        {
-            let raw_off = table_origin_x - left_bound;
-            if (-144.0..=-1.5).contains(&raw_off) || (2.0..=48.0).contains(&raw_off) {
-                raw_off
+            let untagged_pad_offset_pt = if eff_inherited_align == HAlignIr::Left
+                && ctx.scope.container_inset_pt <= 0.1
+                && list_level == 0
+                && !in_quote
+            {
+                Self::detect_untagged_pad_offset_pt(table_origin_x, left_bound)
             } else {
                 0.0
-            }
-        } else {
-            0.0
-        };
+            };
 
-        let left_indent_pt = if list_level > 0 && eff_inherited_align == HAlignIr::Left {
-            15.0 * list_level as f64
-        } else {
-            untagged_pad_offset_pt
-        };
+            let left_indent_pt = if list_level > 0 && eff_inherited_align == HAlignIr::Left {
+                15.0 * list_level as f64
+            } else {
+                untagged_pad_offset_pt
+            };
+            let avail_w_pt = ctx.compute_table_available_width_pt(
+                children,
+                left_indent_pt,
+                table_origin_x,
+                bbox_x,
+                bbox_w,
+            );
+            let avail_h_pt = ctx.current_page_content_height_pt();
+            let base_font_pt = Self::resolve_length_pt(
+                ctx.scoped_style_chain(loc_opt)
+                    .get(typst::text::TextElem::size)
+                    .0,
+                11.0,
+            );
+
+            // 2. Build normalized `GridView` and resolve column widths + row heights.
+            let grid_view = GridView::new(grid, avail_w_pt, avail_h_pt, base_font_pt)?;
+            let mut dims = ctx.resolve_table_dimensions(
+                &grid_view,
+                &cell_nodes_map,
+                loc_opt,
+                is_semantic_table,
+                avail_w_pt,
+                base_font_pt,
+            );
+
+            let kept_rows = grid_view.compute_kept_rows(&cell_nodes_map);
+            if kept_rows.is_empty() {
+                return None;
+            }
+
+            let table_left_x = if table_origin_x.is_finite() && table_origin_x > 0.5 {
+                table_origin_x
+            } else if bbox_w > 0.5 && bbox_x.is_finite() {
+                bbox_x
+            } else {
+                ctx.scope
+                    .active_group_bounds_pt
+                    .map(|(l, _)| l)
+                    .unwrap_or(ctx.layout.content_left_pt)
+            };
+
+            // 3. Extract rows and cells.
+            let raw_header_rows = grid_view.header_row_count();
+            let footer_range = grid_view.footer_row_range();
+            let kept_len = kept_rows.len();
+            let mut rows = Vec::with_capacity(kept_len);
+            let mut row_heights_pt = Vec::with_capacity(kept_len);
+            let row_ctx = RowExtractContext {
+                grid_view: &grid_view,
+                cell_nodes_map: &cell_nodes_map,
+                cell_props: &dims.cell_props,
+                table_loc: loc_opt,
+                cols: &dims.cols,
+                table_left_x,
+                is_semantic_table,
+            };
+            for (new_y, &y) in kept_rows.iter().enumerate() {
+                let is_header = y < raw_header_rows;
+                let is_footer = footer_range.as_ref().is_some_and(|r| r.contains(&y));
+                let mut row_cells = ctx.extract_table_row_cells(&row_ctx, y, is_header);
+                for cell in &mut row_cells {
+                    cell.y = new_y;
+                    cell.rowspan = cell.rowspan.min(kept_len - new_y).max(1);
+                }
+                row_heights_pt.push(dims.row_heights_pt[y]);
+                rows.push(TableRowIr {
+                    height_pt: if dims.row_has_explicit_height[y] && dims.row_heights_pt[y] > 1.0 {
+                        Some(dims.row_heights_pt[y])
+                    } else {
+                        None
+                    },
+                    is_header,
+                    is_footer,
+                    cells: row_cells,
+                });
+            }
+
+            // 4. Pure structural post-passes on rows & columns.
+            let mut kept_orig_ys = kept_rows;
+            postprocess::prune_collapsed_empty_rows(
+                &mut rows,
+                &mut row_heights_pt,
+                &mut kept_orig_ys,
+                &dims.row_has_explicit_height,
+                &dims.measured_row_heights_pt,
+                &cell_nodes_map,
+                grid_view.num_cols,
+            );
+            let header_rows = rows.iter().take_while(|r| r.is_header).count();
+            let footer_rows = rows.iter().filter(|r| r.is_footer).count();
+
+            if !is_semantic_table {
+                postprocess::shift_bottom_bordered_grid_col_gutters(
+                    &grid_view,
+                    &mut dims.cols,
+                    &mut rows,
+                );
+            }
+
+            // 5. Unified table alignment & left-indent resolution.
+            let total_fr_tracks = (0..grid_view.num_cols)
+                .filter(|&x| matches!(grid_view.col_track(x), Some(Sizing::Fr(_))))
+                .count();
+            let total_table_w = dims
+                .solved_total_width_pt
+                .unwrap_or_else(|| dims.cols.iter().map(|c| c.width_pt()).sum());
+            let (align, eff_left_indent_pt) = resolve_table_alignment(&TableAlignmentInput {
+                is_semantic_table,
+                total_fr_tracks,
+                eff_inherited_align,
+                list_level,
+                left_indent_pt,
+                left_bound,
+                right_bound,
+                avail_w_pt,
+                active_group_bounds_pt: ctx.scope.active_group_bounds_pt,
+                content_left_pt: ctx.layout.content_left_pt,
+                content_right_pt: ctx.layout.content_right_pt,
+                table_origin_x,
+                solved_origin_x_pt: dims.solved_origin_x_pt,
+                col0_min_x_pt: dims.col0_min_x_pt,
+                total_table_w,
+            });
+
+            Some(TableIr {
+                id: table_id,
+                kind,
+                cols: dims.cols,
+                row_heights_pt,
+                header_rows,
+                footer_rows,
+                rows,
+                align,
+                left_indent_pt: eff_left_indent_pt,
+                summary,
+            })
+        })
+    }
+
+    fn compute_table_available_width_pt(
+        &self,
+        children: &[TreeNode],
+        left_indent_pt: f64,
+        table_origin_x: f64,
+        bbox_x: f64,
+        bbox_w: f64,
+    ) -> f64 {
         let base_avail_w = self.current_available_width_pt();
-        let content_avail_w = (base_avail_w - left_indent_pt.max(0.0)).max(base_avail_w.min(36.0));
+        let content_avail_w =
+            (base_avail_w - left_indent_pt.max(0.0)).max(base_avail_w.min(36.0));
         let single_outer_group_w = match children {
             [TreeNode::Group { group, .. }] => group.frame.size().x.to_pt(),
             _ => 0.0,
@@ -150,7 +277,7 @@ impl<'a> ExtractorContext<'a> {
         } else {
             0.0
         };
-        let avail_w_pt = if self.scope.container_inset_pt > 0.1 {
+        if self.scope.container_inset_pt > 0.1 {
             if single_outer_group_w > 20.0 {
                 single_outer_group_w.min(content_avail_w)
             } else {
@@ -162,322 +289,7 @@ impl<'a> ExtractorContext<'a> {
             laid_out_span_w
         } else {
             content_avail_w
-        };
-
-        // 2. Resolve column widths and row heights from explicit sizings and laid-out frames.
-        let base_font_pt = Self::resolve_length_pt(
-            self.scoped_style_chain(loc_opt)
-                .get(typst::text::TextElem::size)
-                .0,
-            11.0,
-        );
-        let mut dims = self.resolve_table_dimensions(
-            grid,
-            &cell_nodes_map,
-            loc_opt,
-            is_semantic_table,
-            avail_w_pt,
-            base_font_pt,
-            factor,
-        );
-
-        let raw_header_rows = grid
-            .headers
-            .iter()
-            .map(|h| h.range.end / factor)
-            .max()
-            .unwrap_or(0);
-        let footer_range = grid
-            .footer
-            .as_ref()
-            .map(|f| (f.start / factor)..((f.end + factor - 1) / factor));
-
-        // Filter out rows that were not laid out in this fragment (e.g. a table split across
-        // Word sections where trailing rows spilled onto the next section/page), while preserving
-        // rows that either have at least one laid-out cell in `cell_nodes_map` OR are pure
-        // `Entry::Merged` continuations of an already-kept row's `rowspan`.
-        let kept_rows: Vec<usize> = if cell_nodes_map.is_empty() {
-            (0..num_rows).collect()
-        } else {
-            let mut kept = Vec::with_capacity(num_rows);
-            let mut row_present = vec![false; num_rows];
-            for y in 0..num_rows {
-                let has_laid_out_cell = (0..num_cols).any(|x| cell_nodes_map.contains_key(&(x, y)));
-                if has_laid_out_cell {
-                    row_present[y] = true;
-                    kept.push(y);
-                    continue;
-                }
-                let raw_y = y * factor;
-                let has_own_cell = (0..num_cols).any(|x| {
-                    matches!(grid.entry(x * factor, raw_y), Some(Entry::Cell(_)))
-                });
-                let covered_by_kept_rowspan = !has_own_cell
-                    && (0..num_cols).any(|x| {
-                        grid.parent_cell_position(x * factor, raw_y)
-                            .is_some_and(|p| {
-                                let py = p.y / factor;
-                                py < y && row_present[py]
-                            })
-                    });
-                if covered_by_kept_rowspan {
-                    row_present[y] = true;
-                    kept.push(y);
-                }
-            }
-            kept
-        };
-        if kept_rows.is_empty() {
-            self.layout.parent_node_stack.pop();
-            return None;
         }
-
-        let table_left_x = if table_origin_x.is_finite() && table_origin_x > 0.5 {
-            table_origin_x
-        } else if bbox_w > 0.5 && bbox_x.is_finite() {
-            bbox_x
-        } else {
-            self.scope
-                .active_group_bounds_pt
-                .map(|(l, _)| l)
-                .unwrap_or(self.layout.content_left_pt)
-        };
-
-        // 3. Extract rows and cells.
-        let kept_len = kept_rows.len();
-        let mut rows = Vec::with_capacity(kept_len);
-        let mut row_heights_pt = Vec::with_capacity(kept_len);
-        for (new_y, &y) in kept_rows.iter().enumerate() {
-            let is_header = y < raw_header_rows;
-            let is_footer = footer_range.as_ref().is_some_and(|r| r.contains(&y));
-            let mut row_cells = self.extract_table_row_cells(
-                grid,
-                &cell_nodes_map,
-                loc_opt,
-                &dims.cols,
-                table_left_x,
-                avail_w_pt,
-                base_font_pt,
-                y,
-                num_cols,
-                num_rows,
-                factor,
-                is_header,
-                is_semantic_table,
-            );
-            for cell in &mut row_cells {
-                cell.y = new_y;
-                cell.rowspan = cell.rowspan.min(kept_len - new_y).max(1);
-            }
-            row_heights_pt.push(dims.row_heights_pt[y]);
-            rows.push(TableRowIr {
-                height_pt: if dims.row_has_explicit_height[y] && dims.row_heights_pt[y] > 1.0 {
-                    Some(dims.row_heights_pt[y])
-                } else {
-                    None
-                },
-                is_header,
-                is_footer,
-                cells: row_cells,
-            });
-        }
-        let mut kept_orig_ys = kept_rows.clone();
-        dims.row_heights_pt = row_heights_pt;
-
-        // Prune collapsed zero-height empty rows (e.g. conditional `table.header` continuation
-        // rows like `context if here().page() > start { [续表] }` that lay out at `<= 0.5pt`
-        // height on page 1) while transferring their top/bottom borders to adjacent rows.
-        let mut r_idx = 0;
-        while r_idx < rows.len() && rows.len() > 1 {
-            let orig_y = kept_orig_ys[r_idx];
-            let explicit_h = dims.row_has_explicit_height[orig_y];
-            let mut any_cell_in_map = false;
-            let mut max_csize_y = 0.0_f64;
-            for x in 0..num_cols {
-                if let Some(entry) = cell_nodes_map.get(&(x, orig_y)) {
-                    any_cell_in_map = true;
-                    max_csize_y = max_csize_y.max(entry.size.y.to_pt());
-                }
-            }
-            let measured_row_h = dims.measured_row_heights_pt[orig_y];
-            let collapsed_height = max_csize_y <= 0.5 && measured_row_h <= 0.5;
-            let all_cells_empty = rows[r_idx].cells.iter().all(|c| {
-                c.blocks.is_empty()
-                    && c.rowspan == 1
-                    && c.fill.is_none()
-                    && c.inset.top + c.inset.bottom <= 0.5
-            });
-            let covered_by_earlier_rowspan = (0..r_idx).any(|prev_idx| {
-                rows[prev_idx]
-                    .cells
-                    .iter()
-                    .any(|c| c.rowspan > 1 && prev_idx + c.rowspan > r_idx)
-            });
-
-            if !explicit_h
-                && any_cell_in_map
-                && collapsed_height
-                && all_cells_empty
-                && !covered_by_earlier_rowspan
-            {
-                let dropped = rows.remove(r_idx);
-                dims.row_heights_pt.remove(r_idx);
-                kept_orig_ys.remove(r_idx);
-
-                for c in &dropped.cells {
-                    let c_start = c.x;
-                    let c_end = c.x + c.colspan.max(1);
-                    if r_idx < rows.len() {
-                        let next_stroke = c
-                            .borders
-                            .bottom
-                            .as_ref()
-                            .or_else(|| (r_idx == 0).then_some(c.borders.top.as_ref()).flatten());
-                        if let Some(b) = next_stroke {
-                            for next_c in &mut rows[r_idx].cells {
-                                let n_start = next_c.x;
-                                let n_end = next_c.x + next_c.colspan.max(1);
-                                if c_start < n_end
-                                    && n_start < c_end
-                                    && next_c
-                                        .borders
-                                        .top
-                                        .as_ref()
-                                        .is_none_or(|e| e.thickness_pt < b.thickness_pt)
-                                {
-                                    next_c.borders.top = Some(b.clone());
-                                }
-                            }
-                        }
-                    }
-                    if r_idx > 0
-                        && let Some(ref t) = c.borders.top
-                    {
-                        for prev_c in &mut rows[r_idx - 1].cells {
-                            let p_start = prev_c.x;
-                            let p_end = prev_c.x + prev_c.colspan.max(1);
-                            if c_start < p_end
-                                && p_start < c_end
-                                && prev_c
-                                    .borders
-                                    .bottom
-                                    .as_ref()
-                                    .is_none_or(|e| e.thickness_pt < t.thickness_pt)
-                            {
-                                prev_c.borders.bottom = Some(t.clone());
-                            }
-                        }
-                    }
-                }
-            } else {
-                r_idx += 1;
-            }
-        }
-        for (new_y, row) in rows.iter_mut().enumerate() {
-            for cell in &mut row.cells {
-                cell.y = new_y;
-            }
-        }
-        let header_rows = rows.iter().take_while(|r| r.is_header).count();
-        let footer_rows = rows.iter().filter(|r| r.is_footer).count();
-        self.layout.parent_node_stack.pop();
-
-        // Shift horizontal column gutter from a bottom-bordered field column `x` to the next column `x + 1`'s left inset.
-        if !is_semantic_table && grid.has_gutter && num_cols > 1 {
-            for x in 0..(num_cols - 1) {
-                let col_has_bottom_border = rows.iter().any(|r| {
-                    r.cells
-                        .iter()
-                        .any(|c| c.x == x && c.borders.bottom.is_some())
-                });
-                let next_col_has_bottom_border = rows.iter().any(|r| {
-                    r.cells
-                        .iter()
-                        .any(|c| c.x == x + 1 && c.borders.bottom.is_some())
-                });
-                if let Some(Sizing::Rel(rel)) = grid.cols.get(x * 2 + 1)
-                {
-                    let col_gutter_pt = (Self::resolve_length_pt(rel.abs, base_font_pt)
-                        + rel.rel.get() * avail_w_pt)
-                        .max(0.0);
-                    if col_has_bottom_border
-                        && !next_col_has_bottom_border
-                        && col_gutter_pt > 0.5
-                        && dims.cols[x].width_pt() > col_gutter_pt + 20.0
-                    {
-                        *dims.cols[x].width_pt_mut() -= col_gutter_pt;
-                        *dims.cols[x + 1].width_pt_mut() += col_gutter_pt;
-                        for r in &mut rows {
-                            for c in &mut r.cells {
-                                if c.x == x + 1 {
-                                    c.inset.left += col_gutter_pt;
-                                }
-                            }
-                        }
-                    } else if !col_has_bottom_border
-                        && col_gutter_pt >= 4.0
-                        && dims.cols[x].width_pt() > col_gutter_pt + 20.0
-                    {
-                        for r in &mut rows {
-                            for c in &mut r.cells {
-                                if c.x == x {
-                                    c.inset.right = c.inset.right.max(col_gutter_pt);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let eff_table_origin_x = dims.solved_origin_x_pt.unwrap_or(table_origin_x);
-        let total_table_w: f64 = dims
-            .solved_total_width_pt
-            .unwrap_or_else(|| dims.cols.iter().map(|c| c.width_pt()).sum());
-        let left_gap = eff_table_origin_x - left_bound;
-        let right_gap = right_bound - (eff_table_origin_x + total_table_w);
-        let is_centered_narrow = eff_inherited_align == HAlignIr::Left
-            && list_level == 0
-            && left_indent_pt <= 0.5
-            && total_table_w < (right_bound - left_bound) - 24.0
-            && left_gap > 12.0
-            && right_gap > 12.0
-            && (left_gap - right_gap).abs() <= 12.0;
-        let is_right_flushed_narrow = eff_inherited_align == HAlignIr::Left
-            && list_level == 0
-            && left_indent_pt <= 0.5
-            && !dims.inferred_center_align
-            && !is_centered_narrow
-            && total_table_w < (right_bound - left_bound) - 24.0
-            && left_gap > 12.0
-            && right_gap.abs() <= 4.0;
-        let align = if eff_inherited_align == HAlignIr::Left
-            && (dims.inferred_center_align || is_centered_narrow)
-        {
-            HAlignIr::Center
-        } else if is_right_flushed_narrow {
-            HAlignIr::Right
-        } else {
-            eff_inherited_align
-        };
-        let eff_left_indent_pt = if align != HAlignIr::Left {
-            0.0
-        } else {
-            left_indent_pt
-        };
-
-        Some(TableIr {
-            id: table_id,
-            kind,
-            cols: dims.cols,
-            row_heights_pt: dims.row_heights_pt,
-            header_rows,
-            footer_rows,
-            rows,
-            align,
-            left_indent_pt: eff_left_indent_pt,
-            summary,
-        })
     }
 }
 
@@ -959,6 +771,152 @@ Spacer line 2
             tbl.rows[1].cells[1].inset.top >= 21.5,
             "expected row 1 inset.top >= 22pt, got {}",
             tbl.rows[1].cells[1].inset.top
+        );
+    }
+
+    #[test]
+    fn grid_em_row_gutter_honors_scoped_grid_font_size() {
+        let src = r#"
+#set page(paper: "a4", margin: 60pt)
+#set text(size: 10pt)
+#block[
+  #set text(size: 20pt)
+  #grid(
+    columns: 2,
+    row-gutter: 1em,
+    [R0A], [R0B],
+    [R1A], [R1B],
+  )
+]
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected LayoutGrid");
+        // `1em` at scoped 20pt must be 20pt, not document-root 10pt.
+        assert!(
+            (tbl.rows[0].cells[0].inset.bottom - 20.0).abs() < 0.5,
+            "expected scoped 1em = 20pt row gutter, got {}",
+            tbl.rows[0].cells[0].inset.bottom
+        );
+    }
+
+    #[test]
+    fn colspan_cell_inherits_partial_hline_and_neighbor_stroke() {
+        let src = r#"
+#set page(paper: "a4", margin: 60pt)
+#table(
+  columns: 2,
+  stroke: none,
+  table.hline(y: 0, start: 1, end: 2, stroke: 1.5pt),
+  table.cell(colspan: 2)[Merged Header],
+  [Left], table.cell(stroke: (top: 2pt))[Right],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        let merged = &tbl.rows[0].cells[0];
+        assert_eq!(merged.colspan, 2);
+        let top = merged
+            .borders
+            .top
+            .as_ref()
+            .expect("colspan cell must pick up partial hline(start: 1, end: 2)");
+        assert!((top.thickness_pt - 1.5).abs() < 0.05);
+        let bot = merged
+            .borders
+            .bottom
+            .as_ref()
+            .expect("colspan cell must pick up col 1 neighbor top stroke override");
+        assert!((bot.thickness_pt - 2.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn rowspan_covered_row_does_not_inflate_preceding_row_height() {
+        let src = r#"
+#set page(paper: "a4", margin: 60pt)
+#set text(size: 10pt)
+#table(
+  columns: 2,
+  rows: (1.5em, 2.0em, 1.5em),
+  table.cell(rowspan: 2)[Span A], table.cell(rowspan: 2)[Span B],
+  [Row 2A], [Row 2B],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        assert_eq!(tbl.rows.len(), 3);
+        // Row 0 is explicitly 1.5em = 15pt, NOT 15 + 20 = 35pt.
+        let r0_h = tbl.rows[0].height_pt.expect("row 0 explicit height");
+        assert!(
+            (r0_h - 15.0).abs() < 0.5,
+            "row 0 height must stay ~15pt and not absorb rowspan-merged row 1, got {r0_h}"
+        );
+    }
+
+    #[test]
+    fn colspan_only_columns_with_gutter_preserve_exact_column_widths() {
+        let src = r#"
+#set page(paper: "a4", margin: 60pt)
+#table(
+  columns: (60pt, 80pt, 100pt),
+  column-gutter: 12pt,
+  table.cell(colspan: 2)[Span AB Only], [C0],
+  table.cell(colspan: 2)[Span AB Row 2], [C1],
+)
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+        let tbl = doc
+            .blocks
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Table(t) => Some(t),
+                _ => None,
+            })
+            .expect("expected Table");
+        assert_eq!(tbl.cols.len(), 3);
+        // Col 0 = 60 + 12 = 72pt, Col 1 = 80 + 12 = 92pt, Col 2 = 100pt, total = 264pt.
+        assert!(
+            (tbl.cols[0].width_pt() - 72.0).abs() < 1.0,
+            "col 0 (60pt + 12pt gutter) expected ~72pt, got {}",
+            tbl.cols[0].width_pt()
+        );
+        assert!(
+            (tbl.cols[1].width_pt() - 92.0).abs() < 1.0,
+            "col 1 (80pt + 12pt gutter) expected ~92pt, got {}",
+            tbl.cols[1].width_pt()
+        );
+        assert!(
+            (tbl.cols[2].width_pt() - 100.0).abs() < 1.0,
+            "col 2 expected ~100pt, got {}",
+            tbl.cols[2].width_pt()
         );
     }
 }

@@ -267,11 +267,9 @@ impl<'a> ExtractorContext<'a> {
             }
             ctx.scope.active_group_bounds_pt = Some((0.0, width_pt));
             ctx.scope.active_avail_width_pt = Some((width_pt - container_pad_x).max(20.0));
-            ctx.layout.parent_node_stack.push(id);
-            let blocks =
-                ctx.extract_blocks_from_nodes(&content_nodes, list_level, inherited_align);
-            ctx.layout.parent_node_stack.pop();
-            blocks
+            ctx.with_parent_node(id, |ctx| {
+                ctx.extract_blocks_from_nodes(&content_nodes, list_level, inherited_align)
+            })
         });
 
         if body_blocks.is_empty() {

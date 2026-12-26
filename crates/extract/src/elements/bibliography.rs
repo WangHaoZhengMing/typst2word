@@ -60,7 +60,7 @@ impl<'a> ExtractorContext<'a> {
         // without wrapping it in a `GridElem` introspection tag, so `GridCell` nodes appear
         // directly beneath `BlockElem` without an enclosing `GridElem`.
         let mut cell_nodes_map = HashMap::new();
-        Self::collect_table_cell_nodes(nodes, &mut cell_nodes_map);
+        crate::elements::table::collect_table_cell_nodes(nodes, &mut cell_nodes_map);
         if cell_nodes_map.is_empty() {
             return false;
         }

@@ -151,6 +151,28 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
+    /// Build a hierarchical `Vec<TreeNode>` from `frame` for single-page setup/metadata preview
+    /// without consuming `logical_child_groups`, mutating `pending_split_group`, or emitting
+    /// duplicate font-fallback warnings.
+    pub(crate) fn build_page_preview_tree(&mut self, frame: &Frame) -> Vec<TreeNode> {
+        let saved_style = self.anchors.active_text_style;
+        let saved_fonts = self.fonts.active_configured_fonts.clone();
+        let mut root_nodes: Vec<TreeNode> = Vec::new();
+        let mut stack: Vec<OpenElement> = Vec::new();
+        let mut visited_detached: HashSet<Location> = HashSet::new();
+        self.append_frame_items_to_tree_inner(
+            frame,
+            Point::zero(),
+            &mut root_nodes,
+            &mut stack,
+            Some(&mut visited_detached),
+        );
+        self.flush_open_stack_inner(&mut root_nodes, &mut stack, Some(&mut visited_detached));
+        self.anchors.active_text_style = saved_style;
+        self.fonts.active_configured_fonts = saved_fonts;
+        root_nodes
+    }
+
     /// Build a hierarchical `Vec<TreeNode>` from `frame`, flattening soft untransformed
     /// line frames while keeping hard/transformed groups and pairing `Tag::Start` / `Tag::End`.
     pub(crate) fn build_frame_tree(&mut self, frame: &Frame, base_offset: Point) -> Vec<TreeNode> {
@@ -211,6 +233,18 @@ impl<'a> ExtractorContext<'a> {
         root_nodes: &mut Vec<TreeNode>,
         stack: &mut Vec<OpenElement>,
     ) {
+        self.append_frame_items_to_tree_inner(frame, base_offset, root_nodes, stack, None);
+    }
+
+    fn append_frame_items_to_tree_inner(
+        &mut self,
+        frame: &Frame,
+        base_offset: Point,
+        root_nodes: &mut Vec<TreeNode>,
+        stack: &mut Vec<OpenElement>,
+        mut preview_visited: Option<&mut HashSet<Location>>,
+    ) {
+        let is_preview = preview_visited.is_some();
         let mut flat_items: Vec<(Point, FrameItem)> = Vec::new();
         Self::flatten_soft_groups(frame, base_offset, &mut flat_items);
         let mut ignored_internal_locs: HashSet<Location> = HashSet::new();
@@ -263,7 +297,8 @@ impl<'a> ExtractorContext<'a> {
                         continue;
                     }
                     if let Some(match_idx) = stack.iter().rposition(|open| open.loc == loc) {
-                        if self.anchors.group_tree_depth == 0
+                        if !is_preview
+                            && self.anchors.group_tree_depth == 0
                             && !stack
                                 .iter()
                                 .any(|open| Self::is_page_furniture_elem(&open.elem))
@@ -282,7 +317,10 @@ impl<'a> ExtractorContext<'a> {
 
                         while stack.len() > match_idx {
                             let mut closed = stack.pop().unwrap();
-                            self.attach_detached_child_groups(&mut closed);
+                            self.attach_detached_child_groups(
+                                &mut closed,
+                                preview_visited.as_deref_mut(),
+                            );
                             let is_furniture = Self::is_page_furniture_elem(&closed.elem);
                             let node = TreeNode::Element {
                                 elem: closed.elem,
@@ -322,7 +360,8 @@ impl<'a> ExtractorContext<'a> {
                         .frame
                         .items()
                         .any(|(_, it)| matches!(it, FrameItem::Shape(..)));
-                    let can_split_merge = self.anchors.group_tree_depth == 0
+                    let can_split_merge = !is_preview
+                        && self.anchors.group_tree_depth == 0
                         && !in_furniture
                         && stack.is_empty()
                         && ((self.anchors.pending_split_group.is_some()
@@ -382,11 +421,25 @@ impl<'a> ExtractorContext<'a> {
                             }
                         }
                     } else {
-                        if self.anchors.group_tree_depth == 0 && !in_furniture {
+                        if !is_preview && self.anchors.group_tree_depth == 0 && !in_furniture {
                             self.flush_pending_split_group(root_nodes, stack);
                         }
                         self.anchors.group_tree_depth += 1;
-                        let children = self.build_frame_tree(&group.frame, Point::zero());
+                        let children = if let Some(visited) = preview_visited.as_deref_mut() {
+                            let mut g_children = Vec::new();
+                            let mut g_stack = Vec::new();
+                            self.append_frame_items_to_tree_inner(
+                                &group.frame,
+                                Point::zero(),
+                                &mut g_children,
+                                &mut g_stack,
+                                Some(visited),
+                            );
+                            self.flush_open_stack_inner(&mut g_children, &mut g_stack, Some(visited));
+                            g_children
+                        } else {
+                            self.build_frame_tree(&group.frame, Point::zero())
+                        };
                         self.anchors.group_tree_depth -= 1;
                         let node = TreeNode::Group {
                             group,
@@ -399,7 +452,9 @@ impl<'a> ExtractorContext<'a> {
                     self.fonts.active_configured_fonts = saved_fonts;
                 }
                 FrameItem::Text(text) => {
-                    self.record_text_font_fallback(&text, stack);
+                    if !is_preview {
+                        self.record_text_font_fallback(&text, stack);
+                    }
                     let (tracking_pt, baseline_shift_pt) = self.anchors.active_text_style;
                     Self::push_node(
                         root_nodes,
@@ -434,21 +489,39 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
-    fn attach_detached_child_groups(&mut self, closed: &mut OpenElement) {
-        if let Some(detached) = self.anchors.logical_child_groups.remove(&closed.loc) {
+    fn attach_detached_child_groups(
+        &mut self,
+        closed: &mut OpenElement,
+        mut preview_visited: Option<&mut HashSet<Location>>,
+    ) {
+        let detached = match preview_visited.as_deref_mut() {
+            Some(visited) => {
+                if !visited.insert(closed.loc) {
+                    return;
+                }
+                self.anchors.logical_child_groups.get(&closed.loc).cloned()
+            }
+            None => self.anchors.logical_child_groups.remove(&closed.loc),
+        };
+        if let Some(detached) = detached {
             let saved_style = self.anchors.active_text_style;
             let saved_fonts = self.fonts.active_configured_fonts.clone();
             let mut det_stack: Vec<OpenElement> = Vec::new();
             self.anchors.group_tree_depth += 1;
             for (gpos, grp) in detached {
-                self.append_frame_items_to_tree(
+                self.append_frame_items_to_tree_inner(
                     &grp.frame,
                     gpos,
                     &mut closed.children,
                     &mut det_stack,
+                    preview_visited.as_deref_mut(),
                 );
             }
-            self.flush_open_stack(&mut closed.children, &mut det_stack);
+            self.flush_open_stack_inner(
+                &mut closed.children,
+                &mut det_stack,
+                preview_visited,
+            );
             self.anchors.group_tree_depth -= 1;
             self.anchors.active_text_style = saved_style;
             self.fonts.active_configured_fonts = saved_fonts;
@@ -478,11 +551,20 @@ impl<'a> ExtractorContext<'a> {
         root_nodes: &mut Vec<TreeNode>,
         stack: &mut Vec<OpenElement>,
     ) {
-        if self.anchors.group_tree_depth == 0 {
+        self.flush_open_stack_inner(root_nodes, stack, None);
+    }
+
+    fn flush_open_stack_inner(
+        &mut self,
+        root_nodes: &mut Vec<TreeNode>,
+        stack: &mut Vec<OpenElement>,
+        mut preview_visited: Option<&mut HashSet<Location>>,
+    ) {
+        if preview_visited.is_none() && self.anchors.group_tree_depth == 0 {
             self.flush_pending_split_group(root_nodes, stack);
         }
         while let Some(mut closed) = stack.pop() {
-            self.attach_detached_child_groups(&mut closed);
+            self.attach_detached_child_groups(&mut closed, preview_visited.as_deref_mut());
             let node = TreeNode::Element {
                 elem: closed.elem,
                 loc: closed.loc,

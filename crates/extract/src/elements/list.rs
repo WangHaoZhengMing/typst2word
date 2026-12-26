@@ -37,28 +37,44 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::List),
             children,
         );
-        self.layout.parent_node_stack.push(id);
-        let chain = self.scoped_style_chain(Some(loc));
-        let default_font_pt =
-            Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
-        let tight = list.tight.get(chain);
-        let spacing_pt = Self::resolve_list_spacing_pt(list.spacing.get(chain), tight, chain);
-        let mut indent_pt = Self::resolve_length_pt(list.indent.get(chain), default_font_pt);
-        if list_level == 0
-            && let Some(vis_indent) = self.node_left_offset_in_column(children)
-            && vis_indent <= 48.0
-        {
-            indent_pt = indent_pt.max(vis_indent);
-        }
-        let body_indent_pt = Self::resolve_length_pt(list.body_indent.get(chain), default_font_pt);
-        let (items, max_label_w_pt) = self.extract_list_items(children, list_level);
-        if items.is_empty() && !children.is_empty() {
-            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
-            self.layout.parent_node_stack.pop();
+        let (tight, spacing_pt, indent_pt, body_indent_pt, items, max_label_w_pt, fallback) =
+            self.with_parent_node(id, |ctx| {
+                let chain = ctx.scoped_style_chain(Some(loc));
+                let default_font_pt =
+                    Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
+                let tight = list.tight.get(chain);
+                let spacing_pt =
+                    Self::resolve_list_spacing_pt(list.spacing.get(chain), tight, chain);
+                let mut indent_pt =
+                    Self::resolve_length_pt(list.indent.get(chain), default_font_pt);
+                if list_level == 0
+                    && let Some(vis_indent) = ctx.node_left_offset_in_column(children)
+                    && vis_indent <= 48.0
+                {
+                    indent_pt = indent_pt.max(vis_indent);
+                }
+                let body_indent_pt =
+                    Self::resolve_length_pt(list.body_indent.get(chain), default_font_pt);
+                let (items, max_label_w_pt) = ctx.extract_list_items(children, list_level);
+                let fallback = if items.is_empty() && !children.is_empty() {
+                    Some(ctx.extract_blocks_from_nodes(children, list_level, HAlignIr::Left))
+                } else {
+                    None
+                };
+                (
+                    tight,
+                    spacing_pt,
+                    indent_pt,
+                    body_indent_pt,
+                    items,
+                    max_label_w_pt,
+                    fallback,
+                )
+            });
+        if let Some(fallback) = fallback {
             blocks.extend(fallback);
             return;
         }
-        self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
         } else {
@@ -94,28 +110,45 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Enum),
             children,
         );
-        self.layout.parent_node_stack.push(id);
-        let chain = self.scoped_style_chain(Some(loc));
-        let default_font_pt =
-            Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
-        let tight = en.tight.get(chain);
-        let spacing_pt = Self::resolve_list_spacing_pt(en.spacing.get(chain), tight, chain);
-        let mut indent_pt = Self::resolve_length_pt(en.indent.get(chain), default_font_pt);
-        if list_level == 0
-            && let Some(vis_indent) = self.node_left_offset_in_column(children)
-            && vis_indent <= 48.0
-        {
-            indent_pt = indent_pt.max(vis_indent);
-        }
-        let body_indent_pt = Self::resolve_length_pt(en.body_indent.get(chain), default_font_pt);
-        let (items, max_label_w_pt) = self.extract_enum_items(en, Some(loc), children, list_level);
-        if items.is_empty() && !children.is_empty() {
-            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
-            self.layout.parent_node_stack.pop();
+        let (tight, spacing_pt, indent_pt, body_indent_pt, items, max_label_w_pt, fallback) =
+            self.with_parent_node(id, |ctx| {
+                let chain = ctx.scoped_style_chain(Some(loc));
+                let default_font_pt =
+                    Self::resolve_length_pt(chain.get(typst::text::TextElem::size).0, 11.0);
+                let tight = en.tight.get(chain);
+                let spacing_pt =
+                    Self::resolve_list_spacing_pt(en.spacing.get(chain), tight, chain);
+                let mut indent_pt =
+                    Self::resolve_length_pt(en.indent.get(chain), default_font_pt);
+                if list_level == 0
+                    && let Some(vis_indent) = ctx.node_left_offset_in_column(children)
+                    && vis_indent <= 48.0
+                {
+                    indent_pt = indent_pt.max(vis_indent);
+                }
+                let body_indent_pt =
+                    Self::resolve_length_pt(en.body_indent.get(chain), default_font_pt);
+                let (items, max_label_w_pt) =
+                    ctx.extract_enum_items(en, Some(loc), children, list_level);
+                let fallback = if items.is_empty() && !children.is_empty() {
+                    Some(ctx.extract_blocks_from_nodes(children, list_level, HAlignIr::Left))
+                } else {
+                    None
+                };
+                (
+                    tight,
+                    spacing_pt,
+                    indent_pt,
+                    body_indent_pt,
+                    items,
+                    max_label_w_pt,
+                    fallback,
+                )
+            });
+        if let Some(fallback) = fallback {
             blocks.extend(fallback);
             return;
         }
-        self.layout.parent_node_stack.pop();
         let label_w = if max_label_w_pt > 0.5 {
             max_label_w_pt
         } else {
@@ -178,17 +211,21 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Terms),
             children,
         );
-        self.layout.parent_node_stack.push(id);
-        let chain = self.scoped_style_chain(Some(loc));
-        let tight = terms.tight.get(chain);
-        let items = self.extract_term_items(children, list_level);
-        if items.is_empty() && !children.is_empty() {
-            let fallback = self.extract_blocks_from_nodes(children, list_level, HAlignIr::Left);
-            self.layout.parent_node_stack.pop();
+        let (tight, items, fallback) = self.with_parent_node(id, |ctx| {
+            let chain = ctx.scoped_style_chain(Some(loc));
+            let tight = terms.tight.get(chain);
+            let items = ctx.extract_term_items(children, list_level);
+            let fallback = if items.is_empty() && !children.is_empty() {
+                Some(ctx.extract_blocks_from_nodes(children, list_level, HAlignIr::Left))
+            } else {
+                None
+            };
+            (tight, items, fallback)
+        });
+        if let Some(fallback) = fallback {
             blocks.extend(fallback);
             return;
         }
-        self.layout.parent_node_stack.pop();
         if !items.is_empty() {
             self.report.lists_count += 1;
             blocks.push(BlockNode::Terms { id, items, tight });

@@ -103,9 +103,7 @@ impl<'a> ExtractorContext<'a> {
         let mut page_is_visually_blank: Vec<bool> = Vec::with_capacity(num_pages);
         let mut active_h1 = None;
         let mut active_h2 = None;
-        let saved_groups = self.anchors.logical_child_groups.clone();
         for index in 0..num_pages {
-            self.anchors.logical_child_groups = saved_groups.clone();
             let (frame, logical_page_num) = {
                 let page = &self.compiled.document.pages()[index];
                 (page.frame.clone(), page.number)
@@ -114,7 +112,7 @@ impl<'a> ExtractorContext<'a> {
                 self.doc_styles = styles;
             }
             page_styles.push(self.doc_styles.clone());
-            let nodes = self.build_frame_tree(&frame, Point::zero());
+            let nodes = self.build_page_preview_tree(&frame);
             page_headings.push(self.collect_page_active_headings(
                 &nodes,
                 &mut active_h1,
@@ -135,8 +133,6 @@ impl<'a> ExtractorContext<'a> {
             page_is_visually_blank.push(Self::page_is_blank_visual(&setup, &nodes));
             page_setups.push(setup);
         }
-        self.anchors.logical_child_groups = saved_groups;
-        self.anchors.pending_split_group = None;
 
         // Propagate `pagebreak(to: "odd" | "even")` into native Word `SectionStartIr` and
         // drop synthetic parity-padding blank pages inserted by Typst.

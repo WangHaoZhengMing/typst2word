@@ -33,23 +33,15 @@ impl<'a> ExtractorContext<'a> {
         let gx = pos.x.to_pt();
         let gw = group.frame.size().x.to_pt();
         let col_w = self.current_column_width_pt();
-        let (count, gutter_pt) = self.layout.active_columns;
-        let left_bound = if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
+        if let Some((gl, gr)) = self.scope.active_group_bounds_pt {
             // When an enclosing `BlockElem(inset: ...)` or `PadElem` already narrowed `(gl, gr)`
             // inside `group`'s own unpadded outer frame `[gx, gx + gw]`, `apply_padding_to_child_blocks`
             // applies that inset once when leaving the outer element; skip here to avoid double-counting.
             if gx <= gl - 0.5 && gx + gw >= gr + 0.5 {
                 return;
             }
-            gl
-        } else if count > 1 && gx >= self.layout.content_left_pt - 4.0 && gw <= col_w + 12.0 {
-            let col_idx = (((gx - self.layout.content_left_pt + 4.0).max(0.0))
-                / (col_w + gutter_pt).max(1.0))
-            .floor() as usize;
-            self.layout.content_left_pt + (col_idx.min(count - 1) as f64) * (col_w + gutter_pt)
-        } else {
-            self.layout.content_left_pt
-        };
+        }
+        let (left_bound, _) = self.resolve_horizontal_bounds_pt(gx, gw);
         let group_left_offset = gx - left_bound;
         if group_left_offset < -1.5 {
             // Negative group outdent (e.g. `#pad(x: -2em)` full-bleed slide header/footer bars).
@@ -302,23 +294,24 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Columns),
             children,
         );
-        self.layout.parent_node_stack.push(id);
-        let chain = self.scoped_style_chain(Some(loc));
-        let count = cols_elem.count.get(chain).get();
-        let gutter_rel = cols_elem.gutter.get(chain);
-        let base_font_pt = Self::resolve_length_pt(chain.get(TextElem::size).0, 11.0);
-        let full_w = (self.layout.content_right_pt - self.layout.content_left_pt).max(100.0);
-        let gutter_pt = (Self::resolve_length_pt(gutter_rel.abs, base_font_pt)
-            + gutter_rel.rel.get() * full_w)
-            .max(6.0);
+        let (count, gutter_pt, child_blocks) = self.with_parent_node(id, |ctx| {
+            let chain = ctx.scoped_style_chain(Some(loc));
+            let count = cols_elem.count.get(chain).get();
+            let gutter_rel = cols_elem.gutter.get(chain);
+            let base_font_pt = Self::resolve_length_pt(chain.get(TextElem::size).0, 11.0);
+            let full_w = (ctx.layout.content_right_pt - ctx.layout.content_left_pt).max(100.0);
+            let gutter_pt = (Self::resolve_length_pt(gutter_rel.abs, base_font_pt)
+                + gutter_rel.rel.get() * full_w)
+                .max(6.0);
 
-        let prev_cols = self.layout.active_columns;
-        if count > 1 {
-            self.layout.active_columns = (count, gutter_pt);
-        }
-        let child_blocks = self.extract_blocks_from_nodes(children, list_level, inherited_align);
-        self.layout.active_columns = prev_cols;
-        self.layout.parent_node_stack.pop();
+            let prev_cols = ctx.layout.active_columns;
+            if count > 1 {
+                ctx.layout.active_columns = (count, gutter_pt);
+            }
+            let child_blocks = ctx.extract_blocks_from_nodes(children, list_level, inherited_align);
+            ctx.layout.active_columns = prev_cols;
+            (count, gutter_pt, child_blocks)
+        });
 
         if count > 1 && self.layout.page_columns <= 1 {
             blocks.push(BlockNode::Columns {
@@ -465,37 +458,36 @@ impl<'a> ExtractorContext<'a> {
                     Some(SemanticRoleIr::Grid),
                     children,
                 );
-                self.layout.parent_node_stack.push(stack_id);
-
-                let mut extracted_slots: Vec<(f64, f64, f64, Vec<BlockNode>)> =
-                    Vec::with_capacity(slots.len());
-                for (sx, sw, snodes) in &slots {
-                    let cell_blocks = self.with_scope(|ctx| {
-                        ctx.scope.group_origin_offset = local_offset;
-                        ctx.scope.active_group_bounds_pt = Some((*sx, *sx + sw.max(20.0)));
-                        ctx.scope.active_avail_width_pt = Some(sw.max(20.0));
-                        ctx.scope.container_inset_pt = 0.0;
-                        ctx.extract_blocks_from_nodes(snodes, list_level, HAlignIr::Left)
-                    });
-                    if cell_blocks.is_empty() {
-                        continue;
+                let extracted_slots = self.with_parent_node(stack_id, |ctx| {
+                    let mut out: Vec<(f64, f64, f64, Vec<BlockNode>)> =
+                        Vec::with_capacity(slots.len());
+                    for (sx, sw, snodes) in &slots {
+                        let cell_blocks = ctx.with_scope(|ctx| {
+                            ctx.scope.group_origin_offset = local_offset;
+                            ctx.scope.active_group_bounds_pt = Some((*sx, *sx + sw.max(20.0)));
+                            ctx.scope.active_avail_width_pt = Some(sw.max(20.0));
+                            ctx.scope.container_inset_pt = 0.0;
+                            ctx.extract_blocks_from_nodes(snodes, list_level, HAlignIr::Left)
+                        });
+                        if cell_blocks.is_empty() {
+                            continue;
+                        }
+                        let stroke_pad_pt = match cell_blocks.as_slice() {
+                            [BlockNode::ShapeBlock(sh)] => sh
+                                .stroke
+                                .as_ref()
+                                .or(sh.borders.top.as_ref())
+                                .map_or(0.0, |s| s.thickness_pt.max(0.5)),
+                            _ => 0.0,
+                        };
+                        let eff_w = match cell_blocks.as_slice() {
+                            [BlockNode::ShapeBlock(sh)] => sh.width_pt.max(*sw),
+                            _ => *sw,
+                        };
+                        out.push((*sx, eff_w, stroke_pad_pt, cell_blocks));
                     }
-                    let stroke_pad_pt = match cell_blocks.as_slice() {
-                        [BlockNode::ShapeBlock(sh)] => sh
-                            .stroke
-                            .as_ref()
-                            .or(sh.borders.top.as_ref())
-                            .map_or(0.0, |s| s.thickness_pt.max(0.5)),
-                        _ => 0.0,
-                    };
-                    let eff_w = match cell_blocks.as_slice() {
-                        [BlockNode::ShapeBlock(sh)] => sh.width_pt.max(*sw),
-                        _ => *sw,
-                    };
-                    extracted_slots.push((*sx, eff_w, stroke_pad_pt, cell_blocks));
-                }
-
-                self.layout.parent_node_stack.pop();
+                    out
+                });
 
                 if extracted_slots.len() <= 1 {
                     for (_, _, _, mut cb) in extracted_slots {
@@ -549,18 +541,17 @@ impl<'a> ExtractorContext<'a> {
                     .active_group_bounds_pt
                     .map(|(l, _)| l)
                     .unwrap_or(self.layout.content_left_pt);
-                let raw_left_off = stack_pos.x.to_pt() - left_bound;
                 // Inline DrawingML shapes reserve `<wp:effectExtent l=stroke>` before the shape box,
                 // so pull the table left by the first slot's stroke pad to keep the shape edge at
                 // Typst's exact `x`.
                 let first_stroke_pad_pt = extracted_slots.first().map_or(0.0, |s| s.2);
+                let untagged_off = Self::detect_untagged_pad_offset_pt(stack_pos.x.to_pt(), left_bound);
                 let left_indent_pt = if self.scope.container_inset_pt <= 0.1
                     && list_level == 0
                     && inherited_align == HAlignIr::Left
-                    && ((-144.0..=-1.5).contains(&raw_left_off)
-                        || (2.0..=48.0).contains(&raw_left_off))
+                    && untagged_off != 0.0
                 {
-                    raw_left_off - first_stroke_pad_pt
+                    untagged_off - first_stroke_pad_pt
                 } else if list_level > 0 && inherited_align == HAlignIr::Left {
                     15.0 * list_level as f64 - first_stroke_pad_pt
                 } else if inherited_align == HAlignIr::Left {

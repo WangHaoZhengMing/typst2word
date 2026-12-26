@@ -208,11 +208,9 @@ impl<'a> ExtractorContext<'a> {
                     ctx.scope.active_avail_width_pt =
                         Some((props.width_pt - box_pad_x).max(20.0));
                     ctx.scope.group_origin_offset += content_offset;
-                    ctx.layout.parent_node_stack.push(id);
-                    let blocks =
-                        ctx.extract_blocks_from_nodes(content_children, 0, HAlignIr::Left);
-                    ctx.layout.parent_node_stack.pop();
-                    blocks
+                    ctx.with_parent_node(id, |ctx| {
+                        ctx.extract_blocks_from_nodes(content_children, 0, HAlignIr::Left)
+                    })
                 });
 
                 if !body_blocks.is_empty() {

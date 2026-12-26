@@ -18,5 +18,5 @@ mod paragraph;
 mod place;
 mod quote;
 mod shape;
-mod table;
+pub(crate) mod table;
 mod unsupported;

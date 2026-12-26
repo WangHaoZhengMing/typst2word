@@ -117,12 +117,44 @@ impl GridTableGeometry {
                 continue;
             }
             // Span covers multiple columns (e.g. a column only ever touched by `colspan > 1`).
-            // Allocate explicit relative widths first, then split remaining by `Fr` / equal.
+            // Account for column gutters inside `a..b` first, then allocate explicit relative
+            // column widths, then distribute remaining space across `Fr` tracks/gutters and `Auto`.
             let mut rem_w = span_w;
             let mut fr_sum = 0.0_f64;
             let mut auto_indices = Vec::new();
             let mut fr_indices = Vec::new();
-            for x in a..b {
+            let mut gutter_abs = vec![0.0_f64; b - a];
+            let mut gutter_fr_indices = Vec::new();
+
+            if grid.has_gutter {
+                for x in a..b {
+                    if x + 1 >= num_cols {
+                        continue;
+                    }
+                    let raw_g = x * 2 + 1;
+                    match grid.cols.get(raw_g) {
+                        Some(Sizing::Rel(rel)) => {
+                            let g = rel.abs.abs.to_pt()
+                                + rel.abs.em.get() * base_font_pt
+                                + rel.rel.get() * avail_w_pt;
+                            gutter_abs[x - a] = g;
+                            if g > 0.0 {
+                                rem_w = (rem_w - g).max(0.0);
+                            }
+                        }
+                        Some(Sizing::Fr(fr)) => {
+                            let f = fr.get().max(0.0);
+                            if f > 0.0 {
+                                fr_sum += f;
+                                gutter_fr_indices.push((x - a, f));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            for (x, width_slot) in widths.iter_mut().enumerate().take(b).skip(a) {
                 let raw_x = x * factor;
                 match grid.cols.get(raw_x) {
                     Some(Sizing::Rel(rel)) => {
@@ -131,7 +163,7 @@ impl GridTableGeometry {
                             + rel.rel.get() * avail_w_pt)
                             .max(0.0)
                             .min(rem_w);
-                        widths[x] = w;
+                        *width_slot = w;
                         rem_w = (rem_w - w).max(0.0);
                     }
                     Some(Sizing::Fr(fr)) => {
@@ -142,7 +174,7 @@ impl GridTableGeometry {
                     Some(Sizing::Auto) | None => auto_indices.push(x),
                 }
             }
-            if !fr_indices.is_empty() && fr_sum > 0.0 {
+            if (!fr_indices.is_empty() || !gutter_fr_indices.is_empty()) && fr_sum > 0.0 {
                 let alloc = if auto_indices.is_empty() {
                     rem_w
                 } else {
@@ -150,6 +182,9 @@ impl GridTableGeometry {
                 };
                 for (x, f) in fr_indices {
                     widths[x] = alloc * (f / fr_sum);
+                }
+                for (gi, f) in gutter_fr_indices {
+                    gutter_abs[gi] += alloc * (f / fr_sum);
                 }
                 rem_w = (rem_w - alloc).max(0.0);
             } else {
@@ -163,14 +198,33 @@ impl GridTableGeometry {
                     widths[x] = each;
                 }
             }
+            if grid.has_gutter {
+                for x in a..b {
+                    let g = gutter_abs[x - a];
+                    if g > 0.0 {
+                        widths[x] += g;
+                    }
+                }
+            }
         }
 
         Some(widths)
     }
 
     /// Reconstruct exact Typst row heights (in slice coordinates, including row-gutter if any)
-    /// across all laid-out slices.
+    /// across all laid-out slices, skipping multi-row jumps where an intermediate row has only
+    /// `rowspan`-merged cells.
     pub fn solved_row_heights_pt(&self) -> HashMap<usize, f64> {
+        self.solved_row_heights_pt_inner(None)
+    }
+
+    /// Grid-aware variant of [`Self::solved_row_heights_pt`] that also avoids attributing
+    /// trailing `rowspan`-merged rows at the end of a slice to the preceding row.
+    pub fn solved_row_heights_pt_for_grid(&self, grid: &CellGrid) -> HashMap<usize, f64> {
+        self.solved_row_heights_pt_inner(Some(grid))
+    }
+
+    fn solved_row_heights_pt_inner(&self, grid: Option<&CellGrid>) -> HashMap<usize, f64> {
         let mut heights = HashMap::new();
         for slice in &self.slices {
             if slice.row_starts_pt.is_empty() {
@@ -190,10 +244,21 @@ impl GridTableGeometry {
             rows_sorted.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
             for i in 0..rows_sorted.len() {
                 let (ry, y0) = rows_sorted[i];
-                let y1 = rows_sorted
-                    .get(i + 1)
-                    .map(|p| p.1)
-                    .unwrap_or(slice.height_pt);
+                let y1 = if let Some(&(next_ry, next_y)) = rows_sorted.get(i + 1) {
+                    if next_ry != ry + 1 {
+                        // Intermediate row(s) had no own cell start (e.g. fully covered by
+                        // `rowspan`), so `next_y - y0` spans multiple rows rather than row `ry`.
+                        continue;
+                    }
+                    next_y
+                } else {
+                    if let Some(g) = grid
+                        && row_is_purely_merged(g, ry + 1)
+                    {
+                        continue;
+                    }
+                    slice.height_pt
+                };
                 let h = (y1 - y0).max(0.0);
                 heights
                     .entry(ry)
@@ -203,6 +268,25 @@ impl GridTableGeometry {
         }
         heights
     }
+}
+
+fn row_is_purely_merged(grid: &CellGrid, non_gutter_y: usize) -> bool {
+    let num_rows = grid.non_gutter_row_count();
+    let num_cols = grid.non_gutter_column_count();
+    if non_gutter_y >= num_rows || num_cols == 0 {
+        return false;
+    }
+    let factor = if grid.has_gutter { 2 } else { 1 };
+    let raw_y = non_gutter_y * factor;
+    let mut saw_merged = false;
+    for x in 0..num_cols {
+        match grid.entry(x * factor, raw_y) {
+            Some(typst::layout::grid::resolve::Entry::Cell(_)) => return false,
+            Some(typst::layout::grid::resolve::Entry::Merged { .. }) => saw_merged = true,
+            None => {}
+        }
+    }
+    saw_merged
 }
 
 pub(super) fn layout_table_traced(

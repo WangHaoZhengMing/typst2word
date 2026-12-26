@@ -61,11 +61,12 @@ impl<'a> ExtractorContext<'a> {
             };
         }
 
-        self.layout.parent_node_stack.push(id);
-        let caption_inlines =
-            caption_nodes_opt.map(|cap_nodes| self.extract_inlines_flat(&cap_nodes));
-        let body = self.extract_blocks_from_nodes(&body_nodes, list_level, HAlignIr::Center);
-        self.layout.parent_node_stack.pop();
+        let (caption_inlines, body) = self.with_parent_node(id, |ctx| {
+            let caption_inlines =
+                caption_nodes_opt.map(|cap_nodes| ctx.extract_inlines_flat(&cap_nodes));
+            let body = ctx.extract_blocks_from_nodes(&body_nodes, list_level, HAlignIr::Center);
+            (caption_inlines, body)
+        });
 
         BlockNode::Figure {
             id,
