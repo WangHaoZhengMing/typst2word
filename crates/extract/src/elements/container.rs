@@ -1,16 +1,16 @@
 //! Styled container groups (`#block(fill: ..., stroke: ...)[...]`) ->
 //! semantic `BlockNode::Container`, 2-row `TableKindIr::StyledContainer`, or `BlockNode::ShapeBlock`.
 
-use typst::foundations::{Content, Smart};
+use typst::foundations::{Content, Packed, Smart, StyleChain};
 use typst::introspection::Location;
-use typst::layout::{BlockElem, GridCell, GroupItem, Point, Size};
+use typst::layout::{Abs, BlockElem, GridCell, GroupItem, Point, Size};
 use typst::model::{ParElem, TableCell};
 use typst::pdf::ArtifactElem;
 use typst::syntax::Span;
 use typst::text::TextElem;
 use typst::visualize::{CurveItem, Geometry};
 
-use crate::color::paint_to_hex;
+use crate::color::{paint_is_transparent, paint_to_hex};
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
@@ -19,7 +19,55 @@ use ir::{
     TableIr, TableKindIr, TableRowIr, VAlignIr,
 };
 
+/// Exact resolved fill and per-side border styles from a semantic `BlockElem`.
+pub(crate) struct SemanticContainerStyle {
+    pub(crate) fill: Option<String>,
+    pub(crate) borders: BordersIr,
+    pub(crate) uniform_stroke: Option<StrokeIr>,
+}
+
 impl<'a> ExtractorContext<'a> {
+    fn resolve_block_elem_box_style(
+        blk: &Packed<BlockElem>,
+        ch: StyleChain,
+    ) -> Option<SemanticContainerStyle> {
+        let fill = blk.fill.get_ref(ch).as_ref().and_then(paint_to_hex);
+        let resolved_stroke = blk.stroke.resolve(ch);
+        let side_to_stroke = |side: &Option<Option<typst::visualize::Stroke<Abs>>>| {
+            side.as_ref()
+                .and_then(|o| o.as_ref())
+                .filter(|s| !s.paint.as_ref().custom().is_some_and(paint_is_transparent))
+                .map(Self::abs_stroke_to_ir)
+        };
+        let borders = BordersIr {
+            top: side_to_stroke(&resolved_stroke.top),
+            bottom: side_to_stroke(&resolved_stroke.bottom),
+            left: side_to_stroke(&resolved_stroke.left),
+            right: side_to_stroke(&resolved_stroke.right),
+        };
+        let has_any_border = borders.top.is_some()
+            || borders.bottom.is_some()
+            || borders.left.is_some()
+            || borders.right.is_some();
+        if fill.is_none() && !has_any_border {
+            return None;
+        }
+        let uniform_stroke = if borders.top.is_some()
+            && borders.top == borders.bottom
+            && borders.top == borders.left
+            && borders.top == borders.right
+        {
+            borders.top.clone()
+        } else {
+            None
+        };
+        Some(SemanticContainerStyle {
+            fill,
+            borders,
+            uniform_stroke,
+        })
+    }
+
     pub(crate) fn try_extract_styled_container_group(
         &mut self,
         group: &GroupItem,
@@ -38,6 +86,7 @@ impl<'a> ExtractorContext<'a> {
             children,
             list_level,
             inherited_align,
+            None,
         )
     }
 
@@ -53,6 +102,7 @@ impl<'a> ExtractorContext<'a> {
         children: &[TreeNode],
         list_level: usize,
         inherited_align: HAlignIr,
+        semantic_style: Option<&SemanticContainerStyle>,
     ) -> Option<BlockNode> {
         // Check if this container starts with background/border `Shape` items (e.g. `#block(fill: ..., stroke: ...)[...]`)
         // AND is not a raw table/grid cell or CeTZ canvas.
@@ -121,7 +171,12 @@ impl<'a> ExtractorContext<'a> {
                 max_h_pt = sh;
             }
             if sw > 12.0 && sh > 6.0 {
-                if let Some(f) = s.fill.as_ref().and_then(paint_to_hex) {
+                // Keep the first large background fill shape; Typst emits filled border-outline
+                // curves (e.g. non-uniform rounded strokes) after the background fill, which
+                // must never overwrite `main_fill`.
+                if main_fill.is_none()
+                    && let Some(f) = s.fill.as_ref().and_then(paint_to_hex)
+                {
                     main_fill = Some(f);
                 }
                 if stroke.is_none() {
@@ -168,6 +223,22 @@ impl<'a> ExtractorContext<'a> {
                         right_border = Some(st);
                     }
                 }
+            }
+        }
+
+        if let Some(sem) = semantic_style {
+            main_fill = sem.fill.clone();
+            stroke = sem.uniform_stroke.clone();
+            if stroke.is_none() {
+                top_border = sem.borders.top.clone();
+                bottom_border = sem.borders.bottom.clone();
+                left_accent_border = sem.borders.left.clone();
+                right_border = sem.borders.right.clone();
+            } else {
+                top_border = None;
+                bottom_border = None;
+                left_accent_border = None;
+                right_border = None;
             }
         }
 
@@ -679,7 +750,9 @@ impl<'a> ExtractorContext<'a> {
                 }
                 _ => Self::resolve_length_pt(ch.get(ParElem::spacing), base_font_pt),
             };
-            let has_fill_or_stroke = blk.fill.get_ref(ch).is_some()
+            let semantic_style = Self::resolve_block_elem_box_style(blk, ch);
+            let has_fill_or_stroke = semantic_style.is_some()
+                || blk.fill.get_ref(ch).is_some()
                 || blk
                     .stroke
                     .resolve(ch)
@@ -709,6 +782,7 @@ impl<'a> ExtractorContext<'a> {
                 explicit_h_pt,
                 below_pt,
                 inset_pt,
+                semantic_style,
             )
         });
         if blk_props.is_some()
@@ -718,8 +792,8 @@ impl<'a> ExtractorContext<'a> {
             self.report.cetz_canvases_count += 1;
             return vec![BlockNode::CetzCanvas(canvas)];
         }
-        if let Some((breakable, sticky, _, _, _)) = blk_props
-            && let Some(styled_box) = self.try_extract_styled_container_nodes(
+        if let Some((breakable, sticky, _, _, _, ref semantic_style)) = blk_props {
+            if let Some(styled_box) = self.try_extract_styled_container_nodes(
                 None,
                 elem.span(),
                 Some(loc),
@@ -729,12 +803,41 @@ impl<'a> ExtractorContext<'a> {
                 children,
                 list_level,
                 inherited_align,
-            )
-        {
-            return vec![styled_box];
+                semantic_style.as_ref(),
+            ) {
+                return vec![styled_box];
+            }
+            if semantic_style.is_some()
+                && children.len() == 1
+                && let TreeNode::Group {
+                    group,
+                    pos: gpos,
+                    children: gchildren,
+                } = &children[0]
+                && let Some(mut styled_box) = self.try_extract_styled_container_nodes(
+                    Some(group.frame.size()),
+                    elem.span(),
+                    Some(loc),
+                    breakable,
+                    sticky,
+                    *gpos,
+                    gchildren,
+                    list_level,
+                    inherited_align,
+                    semantic_style.as_ref(),
+                )
+            {
+                self.apply_group_left_offset(
+                    group,
+                    *gpos,
+                    list_level,
+                    std::slice::from_mut(&mut styled_box),
+                );
+                return vec![styled_box];
+            }
         }
         let mut child_blocks = self.with_scope(|ctx| {
-            if let Some((_, _, _, _, (in_l, in_r, _, _))) = blk_props
+            if let Some((_, _, _, _, (in_l, in_r, _, _), _)) = blk_props
                 && (in_l.abs() > 0.1 || in_r.abs() > 0.1)
             {
                 let (cur_l, cur_r) = ctx
@@ -756,7 +859,7 @@ impl<'a> ExtractorContext<'a> {
         // tall breakable spacers (`> 48pt`) keep `1pt` line + `H - 1pt` `space_after` so Word
         // does not treat multi-line answer regions as unbreakable giant line boxes.
         if child_blocks.is_empty()
-            && let Some((breakable, sticky, Some(h_pt), below_pt, _)) = blk_props
+            && let Some((breakable, sticky, Some(h_pt), below_pt, _, _)) = blk_props
         {
             let id = self.alloc_node_with_fragments(
                 elem.span(),
@@ -783,7 +886,7 @@ impl<'a> ExtractorContext<'a> {
                 bookmark: None,
             }];
         }
-        if let Some((breakable, sticky, _, _, (in_l, in_r, in_t, in_b))) = blk_props {
+        if let Some((breakable, sticky, _, _, (in_l, in_r, in_t, in_b), _)) = blk_props {
             Self::apply_padding_to_child_blocks(&mut child_blocks, in_l, in_r, in_t, in_b);
             let unbreakable = !breakable;
             if sticky || unbreakable {
@@ -804,5 +907,105 @@ impl<'a> ExtractorContext<'a> {
             }
         }
         child_blocks
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use compiler::{CompiledTypstDocument, TypstWorld};
+    use ir::BlockNode;
+
+    #[test]
+    fn non_uniform_rounded_callout_preserves_fill_and_all_four_borders() {
+        let src = r##"
+#set page(paper: "a4", margin: 2cm)
+#let callout(title, body, bg: rgb("#EFF6FF"), bd: rgb("#13294B")) = {
+  block(
+    width: 100%,
+    fill: bg,
+    stroke: (left: 3pt + bd, rest: 0.4pt + rgb("#CBD5E1")),
+    radius: (right: 3pt),
+    inset: (x: 10pt, y: 8pt),
+    breakable: true,
+    [
+      #text(weight: "bold", fill: bd)[#title]
+      #v(2pt)
+      #body
+    ],
+  )
+}
+#callout("标题", [正文说明内容], bg: rgb("#EFF6FF"), bd: rgb("#13294B"))
+#grid(
+  columns: (1fr, 1fr),
+  gutter: 12pt,
+  callout("左卡片", [内容A], bg: rgb("#F8FAFC"), bd: rgb("#DC2626")),
+  callout("右卡片", [内容B], bg: rgb("#F8FAFC"), bd: rgb("#007AFF")),
+)
+"##;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = CompiledTypstDocument::compile(&world).expect("compile");
+        let doc = crate::extract_document_ir(&compiled, &world);
+
+        fn collect_containers<'a>(
+            blocks: &'a [BlockNode],
+            out: &mut Vec<&'a ir::ContainerIr>,
+        ) {
+            for b in blocks {
+                match b {
+                    BlockNode::Container(c) => {
+                        out.push(c);
+                        collect_containers(&c.body, out);
+                    }
+                    BlockNode::Table(t) => {
+                        for r in &t.rows {
+                            for cell in &r.cells {
+                                collect_containers(&cell.blocks, out);
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let mut containers = Vec::new();
+        collect_containers(&doc.blocks, &mut containers);
+        for s in &doc.sections {
+            collect_containers(&s.blocks, &mut containers);
+        }
+        assert_eq!(
+            containers.len(),
+            3,
+            "expected 3 callout containers, got blocks: {:#?}",
+            doc.blocks
+        );
+
+        let expected = [
+            ("EFF6FF", "13294B"),
+            ("F8FAFC", "DC2626"),
+            ("F8FAFC", "007AFF"),
+        ];
+        for (idx, (exp_fill, exp_left)) in expected.iter().enumerate() {
+            let st = &containers[idx].style;
+            assert_eq!(
+                st.fill.as_deref(),
+                Some(*exp_fill),
+                "callout #{idx} fill must not be overwritten by border curve color"
+            );
+            let left = st.borders.left.as_ref().expect("left accent border");
+            assert_eq!(left.color, *exp_left);
+            assert!((left.thickness_pt - 3.0).abs() < 0.1);
+            for (side_name, side) in [
+                ("top", &st.borders.top),
+                ("right", &st.borders.right),
+                ("bottom", &st.borders.bottom),
+            ] {
+                let border = side
+                    .as_ref()
+                    .unwrap_or_else(|| panic!("callout #{idx} missing {side_name} border"));
+                assert_eq!(border.color, "CBD5E1");
+                assert!((border.thickness_pt - 0.4).abs() < 0.1);
+            }
+        }
     }
 }

@@ -8,7 +8,6 @@ use typst::text::{
     FontStyle, HighlightElem, RawElem, SmartQuoteElem, SpaceElem, StrikeElem, SubElem, SuperElem,
     TextElem,
 };
-use typst::visualize::Paint;
 
 use crate::math::MathStyleCtx;
 use crate::math::node::extract_math_node;
@@ -222,17 +221,8 @@ pub(crate) fn build_math_run(
         }
     };
 
-    let color = match styles.get_ref(TextElem::fill) {
-        Paint::Solid(c) => {
-            let [r, g, b, _] = c.to_vec4_u8();
-            if r == 0 && g == 0 && b == 0 {
-                None
-            } else {
-                Some(format!("{r:02X}{g:02X}{b:02X}"))
-            }
-        }
-        _ => None,
-    };
+    let color = crate::color::paint_to_hex(styles.get_ref(TextElem::fill))
+        .filter(|hex| hex != "000000");
 
     let has_cjk = text.chars().any(ir::is_cjk_char);
     let font_family = if has_cjk {

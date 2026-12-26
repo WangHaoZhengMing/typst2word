@@ -199,7 +199,9 @@ impl<'a> ExtractorContext<'a> {
             max_w_pt = max_w_pt.max(sw);
             max_h_pt = max_h_pt.max(sh);
             if sw > 12.0 && sh > 6.0 {
-                if let Some(f) = s.fill.as_ref().and_then(paint_to_hex) {
+                if main_fill.is_none()
+                    && let Some(f) = s.fill.as_ref().and_then(paint_to_hex)
+                {
                     main_fill = Some(f);
                 }
                 if stroke.is_none() {

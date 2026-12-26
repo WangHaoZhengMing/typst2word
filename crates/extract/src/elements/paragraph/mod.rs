@@ -82,6 +82,7 @@ impl<'a> ExtractorContext<'a> {
                         echildren,
                         list_level,
                         eff_align,
+                        None,
                     ) {
                         blocks.push(styled_box);
                         return;
