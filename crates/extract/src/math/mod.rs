@@ -25,7 +25,7 @@ mod symbol;
 
 pub(crate) use fonts::EquationFonts;
 
-use compiler::{CompiledTypstDocument, TypstWorld};
+use compiler::{CompiledTypstDocument, ExportWorld};
 use typst::foundations::{Content, NativeElement, Packed, SequenceElem, StyleChain, StyledElem};
 use typst::introspection::TagElem;
 use typst::math::{
@@ -56,7 +56,7 @@ pub(crate) struct MathStyleCtx<'a> {
 /// `$...$` equation references are evaluated faithfully.
 pub(crate) fn extract_equation_math_nodes<'a>(
     compiled: &CompiledTypstDocument,
-    world: &TypstWorld,
+    world: &dyn ExportWorld,
     eq: &Packed<EquationElem>,
     styles: StyleChain,
     base_font_size_pt: Option<f64>,
@@ -93,7 +93,7 @@ pub(crate) fn extract_equation_math_nodes<'a>(
 
 fn realize_math_content_deep(
     compiled: &CompiledTypstDocument,
-    world: &TypstWorld,
+    world: &dyn ExportWorld,
     content: &Content,
     styles: StyleChain,
     depth: usize,
@@ -131,7 +131,7 @@ fn realize_math_content_deep(
 
 fn realize_math_compound_children(
     compiled: &CompiledTypstDocument,
-    world: &TypstWorld,
+    world: &dyn ExportWorld,
     item: &Content,
     styles: StyleChain,
     depth: usize,

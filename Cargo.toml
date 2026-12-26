@@ -19,7 +19,7 @@ edition = "2024"
 [workspace.dependencies]
 # Internal workspace crates
 ir = { path = "crates/ir" }
-compiler = { path = "crates/compiler" }
+compiler = { path = "crates/compiler", default-features = false }
 extract = { path = "crates/extract" }
 word-construct = { path = "crates/word-construct" }
 docx-writer = { path = "crates/docx-writer" }
@@ -52,12 +52,22 @@ name = "typst2word"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["standalone"]
+standalone = ["compiler/standalone", "dep:serde_json"]
+host = []
+
+[[bin]]
+name = "typst2word"
+path = "src/main.rs"
+required-features = ["standalone"]
+
 [dependencies]
 compiler.workspace = true
 docx-writer.workspace = true
 extract.workspace = true
 ir.workspace = true
-serde_json.workspace = true
+serde_json = { workspace = true, optional = true }
 word-construct.workspace = true
 
 [dev-dependencies]

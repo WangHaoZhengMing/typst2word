@@ -169,3 +169,18 @@ fn main() -> Result<(), String> {
     Ok(())
 }
 ```
+
+## Embedding in a Rust editor
+
+Select `default-features = false, features = ["host"]` to omit the standalone
+file system, downloader, font scanner, bundled fonts and command-line binary.
+Wrap a snapshot of your original paginated Typst world. Delegate file, source,
+date and font lookups to the snapshot. Return a cached
+`LazyHash::new(typst2word::export_library(snapshot.library()))` from
+`World::library` and implement `ExportWorld::is_system_font_family` using
+the host font index. This keeps both the native table layout rules and the
+realization hooks local to the export.
+
+`typst2word::export_docx(&world, &DocxOptions::default())` returns DOCX bytes
+and a conversion report. Font embedding is opt-in for host applications.
+The default standalone feature retains the CLI and its existing font defaults.

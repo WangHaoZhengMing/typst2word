@@ -32,7 +32,7 @@ use typst::{World, WorldExt};
 use typst_layout::PagedDocument;
 
 use crate::semantic::RealizedSemanticStore;
-use crate::world::TypstWorld;
+use crate::ExportWorld;
 
 /// Complete compilation result from the Typst backend, holding:
 /// - Laid-out `PagedDocument` (pages, frames, metadata, `Introspector`).
@@ -49,8 +49,8 @@ pub struct CompiledTypstDocument {
 }
 
 impl CompiledTypstDocument {
-    /// Compile a `TypstWorld` into a `CompiledTypstDocument`.
-    pub fn compile(world: &TypstWorld) -> Result<Self, String> {
+    /// Compile a `ExportWorld` into a `CompiledTypstDocument`.
+    pub fn compile(world: &dyn ExportWorld) -> Result<Self, String> {
         let mut sink = Sink::new();
         let tracked_world = (world as &dyn World).track();
         let traced = Traced::default();
@@ -152,7 +152,7 @@ impl CompiledTypstDocument {
     /// `context` blocks, and nested `$...$` equations inside math bodies before OMML conversion.
     pub fn realize_math<'a>(
         &'a self,
-        world: &'a TypstWorld,
+        world: &'a dyn ExportWorld,
         content: &'a Content,
         local_styles: Option<&'a Styles>,
         arenas: &'a Arenas,
@@ -189,7 +189,7 @@ impl CompiledTypstDocument {
     /// [`Arenas`] and returns owned `(Content, Styles)` pairs.
     pub fn realize_math_owned(
         &self,
-        world: &TypstWorld,
+        world: &dyn ExportWorld,
         content: &Content,
         local_styles: Option<&Styles>,
     ) -> Option<Vec<(Content, Styles)>> {
@@ -242,7 +242,7 @@ impl CompiledTypstDocument {
     }
 
     /// Extract the source snippet for a `Span` if available.
-    pub fn source_snippet(&self, world: &TypstWorld, span: Span) -> Option<String> {
+    pub fn source_snippet(&self, world: &dyn ExportWorld, span: Span) -> Option<String> {
         let id = span.id()?;
         let source = world.source(id).ok()?;
         let range = world.range(span)?;
@@ -268,7 +268,7 @@ fn build_span_index(root: &Content) -> HashMap<Span, Vec<Content>> {
     index
 }
 
-fn format_diagnostics(world: &TypstWorld, diags: &[SourceDiagnostic]) -> String {
+fn format_diagnostics(world: &dyn ExportWorld, diags: &[SourceDiagnostic]) -> String {
     let mut out = String::new();
     for (i, diag) in diags.iter().enumerate() {
         if i > 0 {

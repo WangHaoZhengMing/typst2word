@@ -6,10 +6,10 @@ use typst::foundations::{StyleChain, Styles};
 use typst::introspection::Location;
 use typst::layout::{GroupItem, Length, Point};
 use typst::syntax::Span;
-use typst::{World, WorldExt};
+use typst::WorldExt;
 
 use compiler::compile::CompiledTypstDocument;
-use compiler::world::TypstWorld;
+use compiler::ExportWorld;
 use ir::{
     BlockLayoutSpanIr, BlockNode, ConversionReport, LayoutFragmentIr, NodeId, NodeOrigin,
     NodeReferenceLayout, SemanticRoleIr,
@@ -137,7 +137,7 @@ impl Default for AnchorState {
 
 pub(crate) struct ExtractorContext<'a> {
     pub(crate) compiled: &'a CompiledTypstDocument,
-    pub(crate) world: &'a TypstWorld,
+    pub(crate) world: &'a dyn ExportWorld,
     pub(crate) doc_styles: Styles,
     pub(crate) current_page_index: usize,
     pub(crate) report: ConversionReport,
@@ -152,7 +152,7 @@ pub(crate) struct ExtractorContext<'a> {
 }
 
 impl<'a> ExtractorContext<'a> {
-    pub(crate) fn new(compiled: &'a CompiledTypstDocument, world: &'a TypstWorld) -> Self {
+    pub(crate) fn new(compiled: &'a CompiledTypstDocument, world: &'a dyn ExportWorld) -> Self {
         let mut doc_styles = Styles::new();
         Self::collect_document_styles(&compiled.evaluated_content, &mut doc_styles);
         let initial_fonts: Vec<String> = StyleChain::new(&doc_styles)

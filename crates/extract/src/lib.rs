@@ -26,21 +26,21 @@ use typst::foundations::StyleChain;
 use typst::layout::{PagebreakElem, Parity, Point};
 
 use compiler::compile::CompiledTypstDocument;
-use compiler::world::TypstWorld;
+use compiler::ExportWorld;
 use ir::{DocumentIr, FontEmbedMode, HAlignIr, PageSetupIr, SectionStartIr, normalize_document_ir};
 
 use self::page::consolidate_page_sections;
 
-/// Extract a complete, structurally normalized `DocumentIr` from a `CompiledTypstDocument` and `TypstWorld`
+/// Extract a complete, structurally normalized `DocumentIr` from a `CompiledTypstDocument` and `ExportWorld`
 /// using the default font embedding mode ([`FontEmbedMode::Subset`]).
-pub fn extract_document_ir(compiled: &CompiledTypstDocument, world: &TypstWorld) -> DocumentIr {
+pub fn extract_document_ir(compiled: &CompiledTypstDocument, world: &dyn ExportWorld) -> DocumentIr {
     extract_document_ir_with_embed_mode(compiled, world, FontEmbedMode::default())
 }
 
 /// Extract a complete, structurally normalized `DocumentIr` with an explicit [`FontEmbedMode`].
 pub fn extract_document_ir_with_embed_mode(
     compiled: &CompiledTypstDocument,
-    world: &TypstWorld,
+    world: &dyn ExportWorld,
     embed_mode: FontEmbedMode,
 ) -> DocumentIr {
     let mut ctx = ExtractorContext::new(compiled, world);

@@ -20,7 +20,7 @@ path = "src/bin/visual_test_gui.rs"
 required-features = ["gui"]
 
 [dependencies]
-compiler.workspace = true
+compiler = { workspace = true, features = ["standalone"] }
 docx-writer.workspace = true
 extract.workspace = true
 gpui-kit = { version = "0.9.1", features = ["syntect"], optional = true }

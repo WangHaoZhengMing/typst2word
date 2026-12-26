@@ -10,7 +10,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 comemo.workspace = true
-compiler.workspace = true
+compiler = { workspace = true, features = ["standalone"] }
 docx-writer.workspace = true
 extract.workspace = true
 ir.workspace = true

@@ -19,3 +19,6 @@ typst-library.workspace = true
 typst-svg.workspace = true
 typst-syntax.workspace = true
 typst-utils.workspace = true
+
+[dev-dependencies]
+compiler = { workspace = true, features = ["standalone"] }
