@@ -271,14 +271,22 @@ impl<'a> DocxWriter<'a> {
                 self.doc
                     .resolve_paragraph_line_dxa(id, content, style.line_spacing_pt)
             });
-        let has_wide_space = word_construct::paragraph::has_flush_right_horizontal_space(
+        let right_tab = word_construct::paragraph::solve_right_tab_stop(
             content,
+            style,
             self.content_width_dxa(),
         );
-        let tabs_xml = if has_wide_space {
+        let has_wide_space = right_tab.is_some_and(|(_, _, convert_hspace)| convert_hspace);
+        let tabs_xml = if let Some((tab_pos, leader, _)) = right_tab {
+            let leader_attr = match leader {
+                word_construct::model::TabLeaderIr::None => "",
+                word_construct::model::TabLeaderIr::Dot => r#" w:leader="dot""#,
+                word_construct::model::TabLeaderIr::MiddleDot => r#" w:leader="middleDot""#,
+                word_construct::model::TabLeaderIr::Hyphen => r#" w:leader="hyphen""#,
+                word_construct::model::TabLeaderIr::Underscore => r#" w:leader="underscore""#,
+            };
             format!(
-                r#"<w:tabs><w:tab w:val="num" w:pos="{indent_left}"/><w:tab w:val="right" w:pos="{}"/></w:tabs>"#,
-                self.content_width_dxa()
+                r#"<w:tabs><w:tab w:val="num" w:pos="{indent_left}"/><w:tab w:val="right"{leader_attr} w:pos="{tab_pos}"/></w:tabs>"#
             )
         } else {
             format!(r#"<w:tabs><w:tab w:val="num" w:pos="{indent_left}"/></w:tabs>"#)

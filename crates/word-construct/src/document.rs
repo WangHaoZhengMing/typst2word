@@ -33,6 +33,8 @@ use crate::units::pt_to_dxa;
 pub struct SolvedParagraphLineDxa {
     pub orig_line_spacing_pt: Option<f64>,
     pub line_dxa: i64,
+    /// Typst laid-out visual line count (`0` if unmeasured).
+    pub line_count: usize,
     /// Whether Typst laid out this paragraph across 2+ visual lines (`line_count >= 2`),
     /// in which case single-line table/grid cell-height trims must not compress its line step.
     pub is_multiline: bool,
@@ -183,10 +185,67 @@ impl WordDocument {
 
     /// Look up pre-solved DrawingML shape geometry for `shape.id`, or compute on demand for synthetic shapes.
     pub fn resolve_shape_geometry(&self, shape: &ShapeIr, is_inline: bool) -> SolvedShapeGeometry {
-        if let Some(solved) = self.node(shape.id).and_then(|n| n.shape) {
-            return solved;
+        let mut geom = self
+            .node(shape.id)
+            .and_then(|n| n.shape)
+            .unwrap_or_else(|| {
+                solve_shape_geometry(shape, is_inline, 240, None, &self.font_metrics)
+            });
+        let is_borderless =
+            shape.fill.is_none() && shape.stroke.is_none() && !shape.borders.has_any();
+        // Empirically verified in Microsoft Word DrawingML: `wrap="none"` + `<a:spAutoFit/>`
+        // auto-sizes both `cx` and `cy` to the exact shaped glyphs anchored at `posOffset.x`.
+        // Use it for borderless, left-aligned, non-soft-wrapped textboxes (e.g. `#place` labels
+        // and titles) so fullwidth CJK punctuation (`1.0em` vs Typst's `0.5em`), `<w:spacing>`,
+        // or faux-bold metrics never force spurious line wraps. Keep `wrap="square"` for
+        // centered/right-aligned or bordered/filled boxes because `wrap="none" + spAutoFit`
+        // collapses explicit `cx` down to text width and breaks alignment.
+        if is_borderless
+            && !geom.no_text_wrap
+            && self.textbox_unwrapped_text_align(shape) == Some(ir::HAlignIr::Left)
+        {
+            geom.no_text_wrap = true;
         }
-        solve_shape_geometry(shape, is_inline, 240, None, &self.font_metrics)
+        geom
+    }
+
+    /// If every block inside `shape.body` is a text paragraph/heading/title that Typst laid out
+    /// without soft line-wrapping (`line_count <= explicit_linebreaks + 1`) and sharing one
+    /// horizontal alignment, return that alignment (`Justify` collapses to `Left`).
+    pub fn textbox_unwrapped_text_align(&self, shape: &ShapeIr) -> Option<ir::HAlignIr> {
+        if shape.body.is_empty() {
+            return None;
+        }
+        let mut common_align: Option<ir::HAlignIr> = None;
+        for block in &shape.body {
+            let align = match block {
+                BlockNode::Paragraph { id, content, style, .. } => {
+                    let pl = self.node(*id).and_then(|n| n.paragraph_line)?;
+                    let explicit_breaks = content
+                        .iter()
+                        .filter(|inl| matches!(inl, InlineNode::LineBreak))
+                        .count();
+                    if pl.line_count == 0 || pl.line_count > explicit_breaks + 1 {
+                        return None;
+                    }
+                    match style.align {
+                        ir::HAlignIr::Justify => ir::HAlignIr::Left,
+                        other => other,
+                    }
+                }
+                BlockNode::Heading { align, .. } | BlockNode::Title { align, .. } => match *align {
+                    ir::HAlignIr::Justify => ir::HAlignIr::Left,
+                    other => other,
+                },
+                _ => return None,
+            };
+            match common_align {
+                None => common_align = Some(align),
+                Some(prev) if prev == align => {}
+                Some(_) => return None,
+            }
+        }
+        common_align
     }
 
     /// Merge multiple single-page [`WordDocument`]s into a multi-section batch document,
@@ -370,6 +429,7 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                                 Some(SolvedParagraphLineDxa {
                                     orig_line_spacing_pt: style.line_spacing_pt,
                                     line_dxa: w_line,
+                                    line_count: para_lines.map_or(0, |p| p.line_count),
                                     is_multiline,
                                 });
                         }

@@ -16,7 +16,7 @@ mod text;
 
 use typst::foundations::Content;
 use typst::introspection::Location;
-use typst::layout::{HideElem, LayoutElem, MoveElem, Point, RotateElem, ScaleElem};
+use typst::layout::{HideElem, LayoutElem, MoveElem, Point, RepeatElem, RotateElem, ScaleElem};
 use typst::math::EquationElem;
 use typst::model::FootnoteElem;
 use typst::syntax::Span;
@@ -26,7 +26,7 @@ use typst::visualize::{ImageElem, Paint};
 use compiler::compile::is_cetz_span;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
-use ir::{ColorHex, HAlignIr, InlineNode, ScriptKindIr, StrokeIr, TextRunIr};
+use ir::{ColorHex, HAlignIr, InlineNode, ScriptKindIr, StrokeIr, TabLeaderIr, TextRunIr};
 
 /// Active inline formatting context accumulated while walking inside a paragraph.
 #[derive(Debug, Clone, Default)]
@@ -264,6 +264,17 @@ impl<'a> ExtractorContext<'a> {
             return;
         }
 
+        // Convert inline leader `#repeat[.]` / `#repeat[-]` / `#repeat[_]` / `#repeat[·]`
+        // (commonly used inside `#box(width: 1fr, repeat[.])` in custom TOCs and headers) into
+        // a native Word right-tab leader (`<w:tab w:val="right" w:leader="..."/>`).
+        if let Some(repeat) = elem.to_packed::<RepeatElem>()
+            && let Some(leader) = Self::classify_repeat_tab_leader(repeat, children)
+        {
+            out.push(InlineNode::LeaderTab(leader));
+            *last_x_end = None;
+            return;
+        }
+
         if let Some(unsup) = self.check_unsupported_element(elem, loc) {
             out.push(InlineNode::UnsupportedInline(unsup));
             return;
@@ -396,6 +407,7 @@ impl<'a> ExtractorContext<'a> {
                     Some(
                         InlineNode::HorizontalSpace { .. }
                             | InlineNode::Tab
+                            | InlineNode::LeaderTab(_)
                             | InlineNode::LineBreak
                     )
                 ) || matches!(
@@ -515,6 +527,66 @@ impl<'a> ExtractorContext<'a> {
 
         // 10. Recurse into children for any other container/tag.
         self.extract_inlines_from_nodes(children, out, state, last_y, last_x_end);
+    }
+
+    /// Classify an inline `#repeat[...]` element into a native Word tab-stop leader when its
+    /// repeated payload consists purely of dot/middle-dot/hyphen/underscore/whitespace glyphs.
+    fn classify_repeat_tab_leader(
+        repeat: &typst::foundations::Packed<RepeatElem>,
+        children: &[TreeNode],
+    ) -> Option<TabLeaderIr> {
+        fn contains_visual_media(nodes: &[TreeNode]) -> bool {
+            nodes.iter().any(|n| match n {
+                TreeNode::Image { .. } => true,
+                TreeNode::Shape { shape, .. } => {
+                    let sz = shape.geometry.bbox(None).size();
+                    sz.x.to_pt().abs() > 0.5 || sz.y.to_pt().abs() > 0.5
+                }
+                TreeNode::Element { children, .. } | TreeNode::Group { children, .. } => {
+                    contains_visual_media(children)
+                }
+                _ => false,
+            })
+        }
+
+        if contains_visual_media(children) {
+            return None;
+        }
+        let laid_out = Self::nodes_to_plain_text(children);
+        let source_text = if laid_out.chars().all(char::is_whitespace) {
+            repeat.body.plain_text().to_string()
+        } else {
+            laid_out
+        };
+        let non_ws: Vec<char> = source_text
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect();
+        if non_ws.is_empty() {
+            return Some(TabLeaderIr::None);
+        }
+        if non_ws
+            .iter()
+            .all(|c| matches!(c, '.' | '．' | '…' | '⋯' | '․'))
+        {
+            return Some(TabLeaderIr::Dot);
+        }
+        if non_ws
+            .iter()
+            .all(|c| matches!(c, '·' | '・' | '•' | '∙' | '⋅'))
+        {
+            return Some(TabLeaderIr::MiddleDot);
+        }
+        if non_ws
+            .iter()
+            .all(|c| matches!(c, '-' | '–' | '—' | '─' | '‐' | '‑'))
+        {
+            return Some(TabLeaderIr::Hyphen);
+        }
+        if non_ws.iter().all(|c| matches!(c, '_' | '＿' | '▁')) {
+            return Some(TabLeaderIr::Underscore);
+        }
+        None
     }
 
     pub(crate) fn inlines_to_plain_text(inlines: &[InlineNode]) -> String {

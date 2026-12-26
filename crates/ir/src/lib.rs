@@ -506,6 +506,8 @@ pub enum InlineNode {
     LineBreak,
     /// Tab stop (`\t`).
     Tab,
+    /// Right-aligned fill tab stop with an explicit Word leader (`#repeat[.]`, `#repeat[-]`, ...).
+    LeaderTab(TabLeaderIr),
     /// Explicit horizontal spacing (`#h(12pt)` or `#h(0.25em, weak: true)`).
     HorizontalSpace {
         width_pt: f64,
@@ -514,4 +516,15 @@ pub enum InlineNode {
     },
     /// Unsupported inline element marker.
     UnsupportedInline(UnsupportedIr),
+}
+
+/// Native Word tab-stop leader glyph (`<w:tab w:leader="..."/>`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TabLeaderIr {
+    #[default]
+    None,
+    Dot,
+    MiddleDot,
+    Hyphen,
+    Underscore,
 }

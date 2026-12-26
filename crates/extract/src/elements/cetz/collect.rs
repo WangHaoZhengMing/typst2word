@@ -1,8 +1,8 @@
 //! Recursive drawable path and text label collection for CeTZ canvases.
 
-use typst::foundations::StyleChain;
+use typst::foundations::{Smart, StyleChain};
 use typst::introspection::Location;
-use typst::layout::{Abs, Point, RotateElem, Size};
+use typst::layout::{Abs, AlignElem, Point, RotateElem, Size};
 use typst::math::EquationElem;
 use typst::model::ParElem;
 use typst::visualize::{FillRule, Geometry};
@@ -11,7 +11,7 @@ use crate::color::paint_to_hex;
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use crate::inline::ActiveInlineState;
-use ir::{CetzLabelDrawableIr, CetzPathDrawableIr, ColorHex, InlineNode};
+use ir::{CetzLabelDrawableIr, CetzPathDrawableIr, ColorHex, HAlignIr, InlineNode, VAlignIr};
 
 impl<'a> ExtractorContext<'a> {
     #[allow(clippy::too_many_arguments)]
@@ -104,6 +104,8 @@ impl<'a> ExtractorContext<'a> {
                                     width_pt: bw.max(18.0),
                                     height_pt: bh.max(14.0),
                                     rotation_deg: next_rot,
+                                    halign: HAlignIr::Left,
+                                    valign: VAlignIr::Top,
                                     content: inlines,
                                 });
                                 continue;
@@ -177,21 +179,44 @@ impl<'a> ExtractorContext<'a> {
                                     width_pt: w,
                                     height_pt: h,
                                     rotation_deg: eff_rot,
+                                    halign: HAlignIr::Left,
+                                    valign: VAlignIr::Top,
                                     content: inlines,
                                 });
                             } else {
-                                let cap_top_adj =
-                                    Self::estimate_label_cap_top_offset_pt(children, Point::zero())
-                                        .unwrap_or(0.0)
-                                        .min(0.0);
-                                labels.push(CetzLabelDrawableIr {
-                                    x_pt: abs_pos.x.to_pt(),
-                                    y_pt: abs_pos.y.to_pt() + cap_top_adj,
-                                    width_pt: gsize.x.to_pt().max(18.0),
-                                    height_pt: (gsize.y.to_pt() - cap_top_adj).max(14.0),
-                                    rotation_deg,
-                                    content: inlines,
-                                });
+                                let box_w = gsize.x.to_pt().max(18.0);
+                                let box_h = gsize.y.to_pt().max(14.0);
+                                let (halign, valign) =
+                                    self.resolve_cetz_label_alignment(children, box_w, box_h);
+                                let is_aligned_box =
+                                    halign != HAlignIr::Left || valign != VAlignIr::Top;
+                                if is_aligned_box {
+                                    labels.push(CetzLabelDrawableIr {
+                                        x_pt: abs_pos.x.to_pt(),
+                                        y_pt: abs_pos.y.to_pt(),
+                                        width_pt: box_w,
+                                        height_pt: box_h,
+                                        rotation_deg,
+                                        halign,
+                                        valign,
+                                        content: inlines,
+                                    });
+                                } else {
+                                    let cap_top_adj =
+                                        Self::estimate_label_cap_top_offset_pt(children, Point::zero())
+                                            .unwrap_or(0.0)
+                                            .min(0.0);
+                                    labels.push(CetzLabelDrawableIr {
+                                        x_pt: abs_pos.x.to_pt(),
+                                        y_pt: abs_pos.y.to_pt() + cap_top_adj,
+                                        width_pt: box_w,
+                                        height_pt: (gsize.y.to_pt() - cap_top_adj).max(14.0),
+                                        rotation_deg,
+                                        halign: HAlignIr::Left,
+                                        valign: VAlignIr::Top,
+                                        content: inlines,
+                                    });
+                                }
                             }
                             continue;
                         }
@@ -231,6 +256,8 @@ impl<'a> ExtractorContext<'a> {
                                     width_pt: bw.max(18.0),
                                     height_pt: bh.max(14.0),
                                     rotation_deg,
+                                    halign: HAlignIr::Left,
+                                    valign: VAlignIr::Top,
                                     content: inlines,
                                 });
                             }
@@ -258,6 +285,8 @@ impl<'a> ExtractorContext<'a> {
                             width_pt: text.width().to_pt().max(18.0),
                             height_pt: (text.size.to_pt() * 1.3).max(14.0),
                             rotation_deg,
+                            halign: HAlignIr::Left,
+                            valign: VAlignIr::Top,
                             content: vec![InlineNode::Text(run)],
                         });
                     }
@@ -265,6 +294,87 @@ impl<'a> ExtractorContext<'a> {
                 _ => {}
             }
         }
+    }
+
+    fn resolve_cetz_label_alignment(
+        &self,
+        nodes: &[TreeNode],
+        box_w_pt: f64,
+        box_h_pt: f64,
+    ) -> (HAlignIr, VAlignIr) {
+        let (bx, by, bw, bh) = Self::estimate_nodes_bbox(nodes);
+        let box_has_slack =
+            (bw > 0.5 && box_w_pt > bw + 2.0) || (bh > 0.5 && box_h_pt > bh + 2.0);
+        if !box_has_slack {
+            return (HAlignIr::Left, VAlignIr::Top);
+        }
+
+        if let Some((ha, va)) = self.find_explicit_cetz_label_align(nodes) {
+            return (ha, va);
+        }
+
+        let ha = if bw > 0.5 && bx.is_finite() {
+            let right_gap = box_w_pt - (bx + bw);
+            if bx > 2.0 && right_gap > 2.0 && (bx - right_gap).abs() <= 4.0 {
+                HAlignIr::Center
+            } else if bx > 4.0 && right_gap <= 2.5 {
+                HAlignIr::Right
+            } else {
+                HAlignIr::Left
+            }
+        } else {
+            HAlignIr::Left
+        };
+        let va = if bh > 0.5 && by.is_finite() {
+            let bot_gap = box_h_pt - (by + bh);
+            if by > 2.0 && bot_gap > 2.0 && (by - bot_gap).abs() <= 4.0 {
+                VAlignIr::Center
+            } else if by > 4.0 && bot_gap <= 2.5 {
+                VAlignIr::Bottom
+            } else {
+                VAlignIr::Top
+            }
+        } else {
+            VAlignIr::Top
+        };
+        (ha, va)
+    }
+
+    fn find_explicit_cetz_label_align(&self, nodes: &[TreeNode]) -> Option<(HAlignIr, VAlignIr)> {
+        for node in nodes {
+            match node {
+                TreeNode::Element {
+                    elem,
+                    loc,
+                    children,
+                    ..
+                } => {
+                    if let Some(al) = elem.to_packed::<AlignElem>() {
+                        let ch = self.scoped_style_chain(Some(*loc));
+                        let (ha, va) = Self::alignment_to_ir(Smart::Custom(al.alignment.get(ch)));
+                        return Some((ha, va));
+                    }
+                    if elem.is::<ParElem>() && self.compiled.semantics.get(*loc).is_some() {
+                        let ch = self.scoped_style_chain(Some(*loc));
+                        let (ha, va) =
+                            Self::alignment_to_ir(Smart::Custom(ch.get(AlignElem::alignment)));
+                        if ha != HAlignIr::Left || va != VAlignIr::Top {
+                            return Some((ha, va));
+                        }
+                    }
+                    if let Some(found) = self.find_explicit_cetz_label_align(children) {
+                        return Some(found);
+                    }
+                }
+                TreeNode::Group { children, .. } => {
+                    if let Some(found) = self.find_explicit_cetz_label_align(children) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     fn has_transformed_descendant_group(nodes: &[TreeNode]) -> bool {

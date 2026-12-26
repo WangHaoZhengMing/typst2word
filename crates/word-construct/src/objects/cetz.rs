@@ -1,6 +1,6 @@
 //! Word CeTZ Canvas & Label Constructs (`<wpg:wgp>` wrapper paragraph and positioned `<wps:wsp>` labels).
 
-use ir::{CetzCanvasIr, CetzLabelDrawableIr, HAlignIr, InlineNode, MathNodeIr};
+use ir::{CetzCanvasIr, CetzLabelDrawableIr, HAlignIr, InlineNode, MathNodeIr, VAlignIr};
 
 use crate::units::pt_to_emu;
 
@@ -48,6 +48,13 @@ pub struct CetzLabelConstruct {
     pub cy_emu: i64,
     pub rot_60000: Option<i64>,
     pub line_dxa_override: Option<i64>,
+    pub halign: HAlignIr,
+    pub valign: VAlignIr,
+    /// True when the label originates from a fixed-size aligned box (e.g.
+    /// `block(width: w, height: h, align(center + horizon, ...))`), so `cx`/`cy` represent
+    /// the actual target box and Word must preserve `cx`/`cy` with `<a:noAutofit/>` and
+    /// matching `<w:jc>` / `anchor`.
+    pub is_aligned_box: bool,
 }
 
 /// Compute the extra top canvas padding (`pt`) required when a CeTZ label near `y = 0` needs an
@@ -58,6 +65,9 @@ pub fn canvas_top_pad_pt(canvas: &CetzCanvasIr) -> f64 {
         .labels
         .iter()
         .map(|lbl| {
+            if lbl.halign != HAlignIr::Left || lbl.valign != VAlignIr::Top {
+                return 0.0;
+            }
             let kind = classify_label_inlines(&lbl.content);
             let has_vert_frac = label_inlines_have_vertical_fraction(&lbl.content);
             let y_shift = label_y_shift_pt(kind, has_vert_frac);
@@ -98,14 +108,55 @@ impl CetzLabelConstruct {
         let content_kind = classify_label_inlines(&label.content);
         let nobreak_content = replace_spaces_with_nbsp(&label.content);
         let has_vertical_fraction = label_inlines_have_vertical_fraction(&nobreak_content);
+        let is_rotated = label.rotation_deg.abs() > 0.01;
+        let is_aligned_box =
+            !is_rotated && (label.halign != HAlignIr::Left || label.valign != VAlignIr::Top);
+
+        if is_aligned_box {
+            let mut x_pt = label.x_pt;
+            let mut w_pt = label.width_pt.max(18.0);
+            let req_w_pt = estimate_aligned_label_max_line_width_pt(&nobreak_content);
+            if req_w_pt > w_pt {
+                let extra = req_w_pt - w_pt;
+                w_pt = req_w_pt;
+                match label.halign {
+                    HAlignIr::Center => x_pt = (x_pt - 0.5 * extra).max(0.0),
+                    HAlignIr::Right => x_pt = (x_pt - extra).max(0.0),
+                    HAlignIr::Left | HAlignIr::Justify => {}
+                }
+            }
+            let has_explicit_break = nobreak_content
+                .iter()
+                .any(|n| matches!(n, InlineNode::LineBreak));
+            let line_dxa_override = if has_vertical_fraction
+                || (!has_explicit_break && content_kind == CetzLabelContentKind::TextOnly)
+            {
+                Some(240)
+            } else {
+                None
+            };
+            return Self {
+                content_kind,
+                nobreak_content,
+                off_x_emu: pt_to_emu(x_pt.max(0.0)),
+                off_y_emu: pt_to_emu((label.y_pt + top_pad_pt).max(0.0)),
+                cx_emu: pt_to_emu(w_pt),
+                cy_emu: pt_to_emu(label.height_pt.max(12.0)),
+                rot_60000: None,
+                line_dxa_override,
+                halign: label.halign,
+                valign: label.valign,
+                is_aligned_box: true,
+            };
+        }
+
         let y_shift_pt = label_y_shift_pt(content_kind, has_vertical_fraction);
 
-        // Give the label textbox generous width so Word never wraps single-line labels,
-        // while clamping height so `off_y + cy` never overflows `canvas_height_pt + top_pad_pt`.
+        // Give tight point-anchored CeTZ labels generous width so Word never wraps single-line
+        // labels, while clamping height so `off_y + cy` never overflows `canvas_height_pt + top_pad_pt`.
         let w_pt = (label.width_pt * 2.0 + 48.0).max(72.0);
         let top_pt = (label.y_pt + top_pad_pt - y_shift_pt).max(0.0);
         let max_avail_h_pt = (canvas_height_pt + top_pad_pt - top_pt).max(11.0);
-        let is_rotated = label.rotation_deg.abs() > 0.01;
         let h_pt = if is_rotated {
             (label.height_pt + 14.0).max(28.0)
         } else if has_vertical_fraction {
@@ -129,8 +180,37 @@ impl CetzLabelConstruct {
             cy_emu: pt_to_emu(h_pt),
             rot_60000: is_rotated.then(|| (label.rotation_deg * 60000.0).round() as i64),
             line_dxa_override: has_vertical_fraction.then_some(240),
+            halign: HAlignIr::Left,
+            valign: VAlignIr::Top,
+            is_aligned_box: false,
         }
     }
+}
+
+fn estimate_aligned_label_max_line_width_pt(inlines: &[InlineNode]) -> f64 {
+    let metrics = crate::WordFontMetricsProvider::new();
+    let default_sz = ir::dominant_inline_font_size_pt(inlines, 10.5).max(6.0);
+    let mut max_w = 0.0_f64;
+    let mut cur_w = 0.0_f64;
+    for inl in inlines {
+        match inl {
+            InlineNode::LineBreak => {
+                max_w = max_w.max(cur_w);
+                cur_w = 0.0;
+            }
+            InlineNode::Text(r) => {
+                let sz = r.font_size_pt.unwrap_or(default_sz);
+                let adv =
+                    metrics.text_advance_pt(r.font_family.as_deref(), None, sz, r.bold, &r.text);
+                let tracking = r.tracking_pt.unwrap_or(0.0).max(0.0) * r.text.chars().count() as f64;
+                cur_w += adv + tracking;
+            }
+            InlineNode::HorizontalSpace { width_pt, .. } => cur_w += *width_pt,
+            _ => {}
+        }
+    }
+    max_w = max_w.max(cur_w);
+    if max_w > 0.5 { max_w + 4.0 } else { 0.0 }
 }
 
 fn classify_label_inlines(inlines: &[InlineNode]) -> CetzLabelContentKind {
@@ -279,6 +359,8 @@ mod tests {
             width_pt: 12.0,
             height_pt: 10.0,
             rotation_deg: 0.0,
+            halign: HAlignIr::Left,
+            valign: VAlignIr::Top,
             content,
         }
     }

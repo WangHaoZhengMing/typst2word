@@ -371,4 +371,173 @@ $ #text(font: "Libertinus Serif")[same] + #text(font: "DejaVu Sans Mono")[same]
             "NUMPAGES field must preserve the digit run's Times New Roman font"
         );
     }
+
+    #[test]
+    fn custom_toc_with_link_and_box_repeat_emits_native_dot_leader_tabs_and_negative_right_indent() {
+        let source = r#"
+#set page(paper: "a4", margin: (left: 65.2pt, right: 65.2pt, top: 72pt, bottom: 72pt))
+#set heading(numbering: "1.1")
+#let 目录() = context {
+  let 标题 = query(heading).filter(h => h.outlined and h.level <= 2)
+  align(center, text(size: 14pt)[目#h(21pt)录])
+  for hd in 标题 {
+    let loc = hd.location()
+    let name = if hd.numbering == none { hd.body } else {
+      let nums = counter(heading).at(loc)
+      [#numbering(hd.numbering, ..nums)#h(12pt)#hd.body]
+    }
+    let 页号 = str(counter(page).at(loc).first())
+    block(width: 100%, inset: (left: 6.83pt, right: -16.23pt), above: 0pt, below: 0pt, breakable: false, {
+      set text(size: 12pt, top-edge: 14pt, bottom-edge: -4pt)
+      set par(first-line-indent: 0pt, spacing: 0pt, leading: 0pt, justify: false)
+      link(loc, [#name#h(4pt)#box(width: 1fr, repeat[.])#h(4pt)#页号])
+    })
+  }
+}
+
+#目录()
+#pagebreak()
+= 引言
+== 实习背景与问题来源
+= 方案设计
+"#;
+        let world = TypstWorld::from_str(source, None);
+        let compiled = compile_world(&world).expect("typst compile should succeed");
+        let ir = extract_document_ir_with_embed_mode(&compiled, &world, FontEmbedMode::None);
+        assert!(
+            ir.report.unsupported_elements.is_empty(),
+            "custom TOC repeat[.] must not emit unsupported elements: {:?}",
+            ir.report.unsupported_elements
+        );
+
+        let word_doc = build_word_document(&ir);
+        let docx_bytes = docx_writer::write_docx_to_bytes(&word_doc)
+            .expect("docx serialization should succeed");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes))
+            .expect("valid docx zip archive");
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut zip.by_name("word/document.xml").expect("word/document.xml"),
+            &mut doc_xml,
+        )
+        .expect("read word/document.xml");
+
+        assert!(
+            !doc_xml.contains("不支持的元素"),
+            "custom TOC must not contain unsupported badge in document.xml"
+        );
+        // Page content width = 595.2756 - 130.4 = 464.8756pt (~9298 dxa); right_indent = -16.23pt (-325 dxa)
+        // -> right tab stop must extend to ~9623 dxa (`546.33pt - 65.2pt = 481.1pt`).
+        let dot_tab_count = doc_xml
+            .matches(r#"<w:tab w:val="right" w:leader="dot" w:pos=""#)
+            .count();
+        assert_eq!(
+            dot_tab_count, 3,
+            "all 3 custom TOC entries must emit right-aligned dot-leader tab stops"
+        );
+        assert!(
+            doc_xml.contains(r#"<w:tab w:val="right" w:leader="dot" w:pos="962"#),
+            "right tab stop pos must account for negative right_indent (-16.23pt -> ~9623 dxa), got xml: {}",
+            doc_xml
+                .split("<w:p>")
+                .find(|p| p.contains(r#"w:leader="dot""#))
+                .unwrap_or("")
+        );
+        assert!(
+            doc_xml.contains(r#"<w:ind w:left="137" w:right="-325"/>"#),
+            "custom TOC entry must preserve left=6.83pt (137 dxa) and right=-16.23pt (-325 dxa), got: {}",
+            doc_xml
+                .split("<w:p>")
+                .find(|p| p.contains(r#"w:leader="dot""#))
+                .unwrap_or("")
+        );
+        assert!(
+            doc_xml.contains(r#"<w:hyperlink w:anchor="_typst_loc_"#)
+                && doc_xml.contains("<w:r><w:tab/></w:r>"),
+            "custom TOC entry must keep clickable internal hyperlink and <w:tab/> run"
+        );
+    }
+
+    #[test]
+    fn placed_borderless_single_line_textboxes_use_nowrap_spautofit_to_prevent_cjk_wrapping() {
+        let source = r#"
+#set page(width: 595.3pt, height: 841.9pt, margin: 0pt)
+#set text(font: ("Times New Roman", "SimSun"), size: 16pt, lang: "zh", top-edge: "baseline", bottom-edge: "baseline")
+#set par(leading: 0pt, spacing: 0pt, first-line-indent: 0pt)
+#place(top + left, dx: 110.88pt, dy: 383.76pt, box([课程名称：]))
+#place(top + left, dx: 110.88pt, dy: 417.84pt, box([指导教师（校外）：]))
+#place(top + left, dx: 179.31pt, dy: 236.09pt, box(text(size: 26pt, tracking: 2.35pt)[信息科学与工程学院]))
+"#;
+        let world = TypstWorld::from_str(source, None);
+        let compiled = compile_world(&world).expect("typst compile should succeed");
+        let ir = extract_document_ir_with_embed_mode(&compiled, &world, FontEmbedMode::None);
+        let word_doc = build_word_document(&ir);
+        let docx_bytes = docx_writer::write_docx_to_bytes(&word_doc)
+            .expect("docx serialization should succeed");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes))
+            .expect("valid docx zip archive");
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut zip.by_name("word/document.xml").expect("word/document.xml"),
+            &mut doc_xml,
+        )
+        .expect("read word/document.xml");
+
+        for label in ["课程名称：", "指导教师（校外）：", "信息科学与工程学院"] {
+            let wsp = doc_xml
+                .split("<wps:wsp>")
+                .find(|seg| seg.contains(label))
+                .unwrap_or_else(|| panic!("expected textbox containing {label}"));
+            assert!(
+                wsp.contains(r#"wrap="none""#) && wsp.contains("<a:spAutoFit/>"),
+                "borderless single-line placed label '{label}' must use wrap=\"none\" + <a:spAutoFit/>, got: {wsp}"
+            );
+        }
+    }
+
+    #[test]
+    fn vector_canvas_aligned_box_labels_preserve_center_and_horizon_alignment() {
+        let source = r##"
+#set page(paper: "a4", margin: 72pt)
+#set text(font: ("Times New Roman", "SimSun"), size: 10.5pt)
+#block(width: 408pt, height: 141pt, {
+  place(top + left, dx: 2pt, dy: 4pt, rect(width: 87.5pt, height: 30pt, radius: 2pt, fill: rgb("#edf3f7"), stroke: 0.65pt + rgb("#24363d")))
+  place(top + left, dx: 2pt, dy: 4pt, block(width: 87.5pt, height: 30pt, inset: 0pt, align(center + horizon, [离线回放])))
+  place(top + left, dx: 95pt, dy: 72pt, rect(width: 218pt, height: 32pt, radius: 2pt, fill: rgb("#fff0e4"), stroke: 0.65pt + rgb("#9c572d")))
+  place(top + left, dx: 95pt, dy: 72pt, block(width: 218pt, height: 32pt, inset: 0pt, align(center + horizon, [遇到误拦，暂停扩大范围并保留样例])))
+  place(top + left, dx: 10pt, dy: 110pt, line(end: (100pt, 0pt), stroke: 1pt + rgb("#285f5d")))
+})
+"##;
+        let world = TypstWorld::from_str(source, None);
+        let compiled = compile_world(&world).expect("typst compile should succeed");
+        let ir = extract_document_ir_with_embed_mode(&compiled, &world, FontEmbedMode::None);
+        let word_doc = build_word_document(&ir);
+        let docx_bytes = docx_writer::write_docx_to_bytes(&word_doc)
+            .expect("docx serialization should succeed");
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes))
+            .expect("valid docx zip archive");
+        let mut doc_xml = String::new();
+        std::io::Read::read_to_string(
+            &mut zip.by_name("word/document.xml").expect("word/document.xml"),
+            &mut doc_xml,
+        )
+        .expect("read word/document.xml");
+
+        for label in ["离线回放", "遇到误拦，暂停扩大范围并保留样例"] {
+            let wsp = doc_xml
+                .split("<wps:wsp>")
+                .find(|seg| seg.contains(label))
+                .unwrap_or_else(|| panic!("expected CeTZ label containing {label}"));
+            assert!(
+                wsp.contains(r#"<w:jc w:val="center"/>"#),
+                "centered canvas label '{label}' must emit <w:jc w:val=\"center\"/>, got: {wsp}"
+            );
+            assert!(
+                wsp.contains(r#"anchor="ctr""#)
+                    && wsp.contains(r#"wrap="square""#)
+                    && wsp.contains("<a:noAutofit/>"),
+                "horizon-centered canvas label '{label}' must emit anchor=\"ctr\", wrap=\"square\", <a:noAutofit/>, got: {wsp}"
+            );
+        }
+    }
 }

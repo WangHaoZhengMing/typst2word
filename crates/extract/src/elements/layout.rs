@@ -37,7 +37,10 @@ impl<'a> ExtractorContext<'a> {
             // When an enclosing `BlockElem(inset: ...)` or `PadElem` already narrowed `(gl, gr)`
             // inside `group`'s own unpadded outer frame `[gx, gx + gw]`, `apply_padding_to_child_blocks`
             // applies that inset once when leaving the outer element; skip here to avoid double-counting.
-            if gx <= gl - 0.5 && gx + gw >= gr + 0.5 {
+            // Note: a negative right inset (`inset: (left: 6.83pt, right: -16.23pt)`) pushes `gr`
+            // past `content_right_pt`, so clamp the right-edge check against `content_right_pt`.
+            let expected_right = gr.min(self.layout.content_right_pt);
+            if gx <= gl - 0.5 && gx + gw >= expected_right - 0.5 {
                 return;
             }
         }

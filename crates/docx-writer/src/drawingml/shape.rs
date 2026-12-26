@@ -45,14 +45,28 @@ fn shape_to_drawingml_run_inner(
     if min_table_w_pt > 0.0 {
         w_pt = w_pt.max(min_table_w_pt + ins.left.max(0.0) + ins.right.max(0.0) + 2.0);
     }
-    let min_body_h_pt = if shape.body.is_empty() {
-        0.0
-    } else {
-        estimate_textbox_min_height_pt(writer, shape, w_pt, ins)
-    };
     let is_borderless = shape.fill.is_none()
         && shape.stroke.is_none()
         && !shape.borders.has_any();
+    let unwrapped_align = if is_borderless {
+        writer.doc.textbox_unwrapped_text_align(shape)
+    } else {
+        None
+    };
+    // For borderless centered/right-aligned single-line textboxes we must keep `wrap="square"`
+    // so Word preserves explicit `cx` for alignment; expand `w_pt` to cover Word's shaped
+    // advance (1.0em CJK punctuation + `<w:spacing>` per char + bold) so it never wraps.
+    if is_borderless && !solved.no_text_wrap && unwrapped_align.is_some() {
+        let req_w = estimate_textbox_max_line_width_pt(shape, ins);
+        if req_w > w_pt {
+            w_pt = req_w;
+        }
+    }
+    let min_body_h_pt = if shape.body.is_empty() {
+        0.0
+    } else {
+        estimate_textbox_min_height_pt(writer, shape, w_pt, ins, solved.no_text_wrap)
+    };
     let has_nested_table = min_table_w_pt > 0.0;
     let use_autofit =
         !shape.body.is_empty() && (has_nested_table || is_borderless || orig_h_pt <= min_body_h_pt + 4.0);
@@ -91,7 +105,11 @@ fn shape_to_drawingml_run_inner(
     if let Some((dx_pt, dy_pt)) = shape.placed_offset_pt {
         let extra_w = (w_pt - orig_w_pt).max(0.0);
         let eff_dx_pt = if extra_w > 0.1 {
-            (dx_pt - 0.5 * extra_w).max(0.0)
+            match unwrapped_align {
+                Some(word_construct::model::HAlignIr::Left) => dx_pt,
+                Some(word_construct::model::HAlignIr::Right) => (dx_pt - extra_w).max(0.0),
+                _ => (dx_pt - 0.5 * extra_w).max(0.0),
+            }
         } else {
             dx_pt
         };
@@ -336,7 +354,8 @@ pub(crate) fn build_wsp_xml(
             && !shape.borders.has_any();
         let cur_w_pt = (cx as f64 / 12700.0).max(24.0);
         let cur_h_pt = cy as f64 / 12700.0;
-        let min_body_h_pt = estimate_textbox_min_height_pt(writer, shape, cur_w_pt, ins);
+        let no_wrap = solved_geom.is_some_and(|g| g.no_text_wrap);
+        let min_body_h_pt = estimate_textbox_min_height_pt(writer, shape, cur_w_pt, ins, no_wrap);
         let autofit_xml = if has_nested_table || is_borderless || cur_h_pt <= min_body_h_pt + 4.0 {
             "<a:spAutoFit/>"
         } else {
@@ -394,11 +413,49 @@ pub(crate) fn build_wsp_xml(
     )
 }
 
+fn estimate_textbox_max_line_width_pt(shape: &ShapeIr, ins: SidesPtIr) -> f64 {
+    let metrics = word_construct::WordFontMetricsProvider::new();
+    let mut max_adv = 0.0_f64;
+    for block in &shape.body {
+        let (inlines, default_sz) = match block {
+            BlockNode::Paragraph { content, style, .. } => (
+                content.as_slice(),
+                word_construct::model::dominant_inline_font_size_pt(
+                    content,
+                    style.resolved_font_size_pt.unwrap_or(11.0),
+                )
+                .max(6.0),
+            ),
+            BlockNode::Heading { content, .. } | BlockNode::Title { content, .. } => (
+                content.as_slice(),
+                word_construct::model::dominant_inline_font_size_pt(content, 14.0).max(6.0),
+            ),
+            _ => continue,
+        };
+        let mut cur_line = 0.0_f64;
+        for inl in inlines {
+            if matches!(inl, InlineNode::LineBreak) {
+                max_adv = max_adv.max(cur_line);
+                cur_line = 0.0;
+            } else {
+                cur_line +=
+                    estimate_textbox_inlines_advance_pt(std::slice::from_ref(inl), default_sz, &metrics);
+            }
+        }
+        max_adv = max_adv.max(cur_line);
+    }
+    if max_adv <= 0.5 {
+        return 0.0;
+    }
+    max_adv + ins.left.max(0.0) + ins.right.max(0.0) + 4.0
+}
+
 fn estimate_textbox_min_height_pt(
     writer: &DocxWriter<'_>,
     shape: &ShapeIr,
     box_w_pt: f64,
     ins: SidesPtIr,
+    no_text_wrap: bool,
 ) -> f64 {
     let avail_w = (box_w_pt - ins.left.max(0.0) - ins.right.max(0.0) - 2.0).max(24.0);
     let metrics = word_construct::WordFontMetricsProvider::new();
@@ -422,8 +479,12 @@ fn estimate_textbox_min_height_pt(
                     .iter()
                     .filter(|inl| matches!(inl, InlineNode::LineBreak))
                     .count();
-                let adv_pt = estimate_textbox_inlines_advance_pt(content, sz, &metrics);
-                let wrap_lines = ((adv_pt / avail_w).ceil() as usize).max(1);
+                let wrap_lines = if no_text_wrap {
+                    1
+                } else {
+                    let adv_pt = estimate_textbox_inlines_advance_pt(content, sz, &metrics);
+                    ((adv_pt / avail_w).ceil() as usize).max(1)
+                };
                 let lines_cnt = wrap_lines.max(explicit_breaks + 1) as f64;
                 lines_cnt * line_h + style.space_after_pt.max(0.0)
             }
@@ -463,7 +524,11 @@ fn estimate_textbox_inlines_advance_pt(
         match inl {
             InlineNode::Text(r) => {
                 let sz = r.font_size_pt.unwrap_or(default_sz);
-                sum += metrics.text_advance_pt(r.font_family.as_deref(), None, sz, r.bold, &r.text);
+                let base =
+                    metrics.text_advance_pt(r.font_family.as_deref(), None, sz, r.bold, &r.text);
+                // Word applies `<w:spacing>` after every character including the final glyph.
+                let tracking = r.tracking_pt.unwrap_or(0.0).max(0.0) * r.text.chars().count() as f64;
+                sum += base + tracking;
             }
             InlineNode::HorizontalSpace { width_pt, .. } => sum += *width_pt,
             InlineNode::Link { content, .. }

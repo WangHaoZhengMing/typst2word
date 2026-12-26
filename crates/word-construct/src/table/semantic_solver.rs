@@ -298,7 +298,7 @@ fn estimate_inlines_word_advance_pt(
                 width_pt +=
                     estimate_inlines_word_advance_pt(content, default_size_pt, ir, metrics)?;
             }
-            InlineNode::LineBreak | InlineNode::Tab => return None,
+            InlineNode::LineBreak | InlineNode::Tab | InlineNode::LeaderTab(_) => return None,
             _ => return None,
         }
     }

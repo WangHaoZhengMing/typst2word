@@ -68,6 +68,10 @@ pub struct ParagraphConstruct {
     pub line_rule_exact: bool,
     pub indentation: ParagraphIndentationConstruct,
     pub right_tab_stop_dxa: Option<i64>,
+    pub right_tab_leader: ir::TabLeaderIr,
+    /// Whether wide non-weak `HorizontalSpace` (`>= 18pt`) should be rendered as `<w:tab/>`
+    /// (true only for heuristic wide-spacer paragraphs without an explicit `Tab` / `LeaderTab`).
+    pub convert_wide_hspace_to_tab: bool,
     pub keep_with_next: bool,
     pub keep_lines: bool,
     pub rtl: bool,
@@ -102,13 +106,17 @@ impl ParagraphConstruct {
         keep_with_next_override: bool,
         line_dxa: i64,
     ) -> Self {
-        let has_right_tab = has_flush_right_horizontal_space(content, content_width_dxa);
+        let right_tab = solve_right_tab_stop(content, style, content_width_dxa);
+        let has_right_tab = right_tab.is_some();
         let align = if has_right_tab && style.align == HAlignIr::Justify {
             HAlignIr::Left
         } else {
             style.align
         };
-        let right_tab_stop_dxa = has_right_tab.then_some(content_width_dxa);
+        let (right_tab_stop_dxa, right_tab_leader, convert_wide_hspace_to_tab) = match right_tab {
+            Some((pos, leader, convert_hspace)) => (Some(pos), leader, convert_hspace),
+            None => (None, ir::TabLeaderIr::None, false),
+        };
         let before_dxa = pt_to_dxa(style.space_before_pt).max(0);
         let after_dxa = pt_to_dxa(style.space_after_pt).max(0);
         let indentation = ParagraphIndentationConstruct::solve(style);
@@ -133,6 +141,8 @@ impl ParagraphConstruct {
             line_rule_exact: is_empty_spacer,
             indentation,
             right_tab_stop_dxa,
+            right_tab_leader,
+            convert_wide_hspace_to_tab,
             keep_with_next: keep_with_next_override || style.sticky,
             keep_lines: !style.breakable,
             rtl: style.dir == Some(ir::TextDirIr::Rtl),
@@ -193,12 +203,55 @@ pub fn primary_font_size_pt(content: &[InlineNode]) -> f64 {
     ir::dominant_inline_font_size_pt(content, 11.0)
 }
 
-/// Whether `content` contains a single `#h(1fr)`-style fill space reaching the right margin
-/// (as opposed to a leading `#h(2em)` indent or a fixed `#h(36pt)` horizontal spacer mid-line).
-pub fn has_flush_right_horizontal_space(content: &[InlineNode], content_width_dxa: i64) -> bool {
-    if content.iter().filter(|inl| matches!(inl, InlineNode::Tab)).count() == 1 {
-        return true;
+fn count_explicit_tabs(content: &[InlineNode]) -> (usize, ir::TabLeaderIr) {
+    let mut count = 0usize;
+    let mut leader = ir::TabLeaderIr::None;
+    for inl in content {
+        match inl {
+            InlineNode::Tab => count += 1,
+            InlineNode::LeaderTab(l) => {
+                count += 1;
+                leader = *l;
+            }
+            InlineNode::Link { content, .. }
+            | InlineNode::Ref { content, .. }
+            | InlineNode::Citation { content, .. }
+            | InlineNode::Field { content, .. } => {
+                let (sub_count, sub_leader) = count_explicit_tabs(content);
+                count += sub_count;
+                if sub_leader != ir::TabLeaderIr::None {
+                    leader = sub_leader;
+                }
+            }
+            _ => {}
+        }
     }
+    (count, leader)
+}
+
+/// Solve an optional right-aligned tab stop `(pos_dxa, leader, convert_wide_hspace_to_tab)`,
+/// honoring `style.right_indent_pt` (including negative right inset extensions) and scanning
+/// inside `Link`/`Ref`/`Citation`/`Field` wrappers.
+pub fn solve_right_tab_stop(
+    content: &[InlineNode],
+    style: &ParagraphStyleIr,
+    content_width_dxa: i64,
+) -> Option<(i64, ir::TabLeaderIr, bool)> {
+    let tab_pos_dxa = (content_width_dxa - pt_to_dxa(style.right_indent_pt)).max(720);
+    let (tab_count, leader) = count_explicit_tabs(content);
+    if tab_count == 1 {
+        return Some((tab_pos_dxa, leader, false));
+    }
+    if tab_count > 1 {
+        return None;
+    }
+    if has_single_flush_right_wide_hspace(content, content_width_dxa) {
+        return Some((tab_pos_dxa, ir::TabLeaderIr::None, true));
+    }
+    None
+}
+
+fn has_single_flush_right_wide_hspace(content: &[InlineNode], content_width_dxa: i64) -> bool {
     let mut wide_idx: Option<usize> = None;
     let mut wide_pt = 0.0_f64;
     for (idx, inl) in content.iter().enumerate() {
@@ -225,6 +278,29 @@ pub fn has_flush_right_horizontal_space(content: &[InlineNode], content_width_dx
     }
     let content_w_pt = (content_width_dxa as f64 / 20.0).max(72.0);
     wide_pt >= content_w_pt * 0.35
+}
+
+/// Whether `content` contains a single `#h(1fr)` / `#repeat[...]` flush-right fill reaching the
+/// right margin (as opposed to a leading `#h(2em)` indent or a fixed `#h(36pt)` mid-line spacer).
+pub fn has_flush_right_horizontal_space(content: &[InlineNode], content_width_dxa: i64) -> bool {
+    let (tab_count, _) = count_explicit_tabs(content);
+    if tab_count == 1 {
+        return true;
+    }
+    if tab_count > 1 {
+        return false;
+    }
+    has_single_flush_right_wide_hspace(content, content_width_dxa)
+}
+
+/// Resolve the Word tab-stop leader (if any) carried by an explicit `LeaderTab` inside `content`.
+pub fn resolve_right_tab_leader(content: &[InlineNode]) -> ir::TabLeaderIr {
+    let (tab_count, leader) = count_explicit_tabs(content);
+    if tab_count == 1 {
+        leader
+    } else {
+        ir::TabLeaderIr::None
+    }
 }
 
 /// Whether `content` contains a large `#h(...)` (`>= 18pt`).

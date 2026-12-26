@@ -173,6 +173,8 @@ mod tests {
                     width_pt: 20.0,
                     height_pt: 12.0,
                     rotation_deg: 0.0,
+                    halign: HAlignIr::Left,
+                    valign: word_construct::model::VAlignIr::Top,
                     content: vec![InlineNode::EquationInline(eq)],
                 }],
                 align: HAlignIr::Left,

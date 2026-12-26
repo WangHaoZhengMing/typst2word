@@ -496,6 +496,7 @@ fn inlines_have_isolated_constructs(inlines: &[InlineNode]) -> bool {
         | InlineNode::ImageInline(_)
         | InlineNode::LineBreak
         | InlineNode::Tab
+        | InlineNode::LeaderTab(_)
         | InlineNode::HorizontalSpace { .. }
         | InlineNode::UnsupportedInline(_) => false,
     })

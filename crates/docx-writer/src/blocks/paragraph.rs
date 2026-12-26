@@ -54,9 +54,16 @@ impl<'a> DocxWriter<'a> {
         }
         Self::render_jc(construct.align, out);
         if let Some(tab_pos) = construct.right_tab_stop_dxa {
+            let leader_attr = match construct.right_tab_leader {
+                word_construct::model::TabLeaderIr::None => "",
+                word_construct::model::TabLeaderIr::Dot => r#" w:leader="dot""#,
+                word_construct::model::TabLeaderIr::MiddleDot => r#" w:leader="middleDot""#,
+                word_construct::model::TabLeaderIr::Hyphen => r#" w:leader="hyphen""#,
+                word_construct::model::TabLeaderIr::Underscore => r#" w:leader="underscore""#,
+            };
             let _ = write!(
                 out,
-                r#"<w:tabs><w:tab w:val="right" w:pos="{tab_pos}"/></w:tabs>"#
+                r#"<w:tabs><w:tab w:val="right"{leader_attr} w:pos="{tab_pos}"/></w:tabs>"#
             );
         }
         if construct.rtl {
@@ -110,7 +117,7 @@ impl<'a> DocxWriter<'a> {
         out.push_str("</w:pPr>");
         let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
         let prev_right_tab = self.in_right_tab_paragraph;
-        self.in_right_tab_paragraph = construct.right_tab_stop_dxa.is_some();
+        self.in_right_tab_paragraph = construct.convert_wide_hspace_to_tab;
         if let Some(solved_inlines) =
             ParagraphConstruct::solve_inlines(content, style, avail_w_dxa)
         {

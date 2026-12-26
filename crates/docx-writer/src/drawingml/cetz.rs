@@ -8,6 +8,7 @@ use crate::writer::DocxWriter;
 use word_construct::cetz::CetzLabelConstruct;
 use word_construct::model::{
     CetzCanvasIr, CetzLabelDrawableIr, CetzPathDrawableIr, HAlignIr, ShapeIr, ShapeKindIr,
+    VAlignIr,
 };
 use word_construct::units::pt_to_emu;
 
@@ -223,7 +224,7 @@ pub(crate) fn build_cetz_label_wsp(
     let para_xml = if let Some(line_dxa) = solved.line_dxa_override {
         super::textbox::render_inline_nodes_as_txbx_para_with_line_dxa(
             &solved.nobreak_content,
-            HAlignIr::Left,
+            solved.halign,
             line_dxa,
             0,
             writer.doc.math_font_family.as_deref(),
@@ -231,7 +232,7 @@ pub(crate) fn build_cetz_label_wsp(
     } else {
         render_inline_nodes_as_txbx_para(
             &solved.nobreak_content,
-            HAlignIr::Left,
+            solved.halign,
             None,
             writer.doc.math_font_family.as_deref(),
         )
@@ -240,6 +241,20 @@ pub(crate) fn build_cetz_label_wsp(
     let xfrm_attrs = solved
         .rot_60000
         .map_or_else(String::new, |rot| format!(r#" rot="{rot}""#));
+    let anchor = match solved.valign {
+        VAlignIr::Top => "t",
+        VAlignIr::Center => "ctr",
+        VAlignIr::Bottom => "b",
+    };
+    let (wrap_mode, autofit_xml) = if solved.is_aligned_box {
+        if solved.halign == HAlignIr::Left {
+            ("none", "<a:noAutofit/>")
+        } else {
+            ("square", "<a:noAutofit/>")
+        }
+    } else {
+        ("none", "<a:spAutoFit/>")
+    };
 
     format!(
         concat!(
@@ -256,8 +271,8 @@ pub(crate) fn build_cetz_label_wsp(
             r#"<a:ln><a:noFill/></a:ln>"#,
             r#"</wps:spPr>"#,
             r#"<wps:txbx><w:txbxContent>{para}</w:txbxContent></wps:txbx>"#,
-            r#"<wps:bodyPr rot="0" vert="horz" wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="t">"#,
-            r#"<a:spAutoFit/>"#,
+            r#"<wps:bodyPr rot="0" vert="horz" wrap="{wrap}" lIns="0" tIns="0" rIns="0" bIns="0" anchor="{anchor}">"#,
+            r#"{autofit}"#,
             r#"</wps:bodyPr>"#,
             r#"</wps:wsp>"#
         ),
@@ -268,5 +283,8 @@ pub(crate) fn build_cetz_label_wsp(
         cx = solved.cx_emu,
         cy = solved.cy_emu,
         para = para_xml,
+        wrap = wrap_mode,
+        anchor = anchor,
+        autofit = autofit_xml,
     )
 }

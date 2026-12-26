@@ -53,7 +53,7 @@ pub fn resolve_weak_horizontal_spaces(inlines: &mut Vec<InlineNode>) {
         |ch: char| matches!(ch, '（' | '《' | '【' | '「' | '『' | '“' | '‘');
 
     let is_left_absorber = |node: &InlineNode, width_pt: f64| match node {
-        InlineNode::LineBreak | InlineNode::Tab => true,
+        InlineNode::LineBreak | InlineNode::Tab | InlineNode::LeaderTab(_) => true,
         InlineNode::HorizontalSpace { weak: false, .. } => true,
         InlineNode::Text(r) => r.text.chars().last().is_some_and(|ch| {
             ch.is_whitespace() || (width_pt <= 4.5 && is_fullwidth_trailing_air_punct(ch))
@@ -61,7 +61,7 @@ pub fn resolve_weak_horizontal_spaces(inlines: &mut Vec<InlineNode>) {
         _ => false,
     };
     let is_right_absorber = |node: &InlineNode, width_pt: f64| match node {
-        InlineNode::LineBreak | InlineNode::Tab => true,
+        InlineNode::LineBreak | InlineNode::Tab | InlineNode::LeaderTab(_) => true,
         InlineNode::HorizontalSpace { weak: false, .. } => true,
         InlineNode::Text(r) => r.text.chars().next().is_some_and(|ch| {
             ch.is_whitespace() || (width_pt <= 4.5 && is_fullwidth_leading_air_punct(ch))
@@ -993,6 +993,7 @@ where
             | InlineNode::ImageInline(_)
             | InlineNode::LineBreak
             | InlineNode::Tab
+            | InlineNode::LeaderTab(_)
             | InlineNode::HorizontalSpace { .. }
             | InlineNode::UnsupportedInline(_) => {}
         }

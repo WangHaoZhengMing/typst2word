@@ -146,7 +146,7 @@ impl<'a> DocxWriter<'a> {
             InlineNode::LineBreak => {
                 out.push_str("<w:r><w:br/></w:r>");
             }
-            InlineNode::Tab => {
+            InlineNode::Tab | InlineNode::LeaderTab(_) => {
                 out.push_str("<w:r><w:tab/></w:r>");
             }
             InlineNode::HorizontalSpace { width_pt, .. } => {

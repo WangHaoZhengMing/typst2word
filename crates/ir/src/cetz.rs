@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::{ColorHex, CurveSegmentIr, HAlignIr, InlineNode, NodeId, StrokeIr};
+use super::{ColorHex, CurveSegmentIr, HAlignIr, InlineNode, NodeId, StrokeIr, VAlignIr};
 
 /// CeTZ vector drawing canvas (`#import "@preview/cetz:..."`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -38,5 +38,9 @@ pub struct CetzLabelDrawableIr {
     pub width_pt: f64,
     pub height_pt: f64,
     pub rotation_deg: f64,
+    #[serde(default)]
+    pub halign: HAlignIr,
+    #[serde(default)]
+    pub valign: VAlignIr,
     pub content: Vec<InlineNode>,
 }
