@@ -47,9 +47,9 @@ pub(super) fn realize_fragment_pairs<'a>(
         }
 
         let already_tagged = prev_was_start_tag;
-        prev_was_start_tag = item
-            .to_packed::<TagElem>()
-            .is_some_and(|t| matches!(t.tag, Tag::Start(..)));
+        prev_was_start_tag = item.to_packed::<TagElem>().is_some_and(|t| {
+            matches!(&t.tag, Tag::Start(c, _) if c.elem().name() != "context")
+        });
 
         if !already_tagged && should_wrap_layout_item(item, chain) {
             wrap_item_with_internal_tag(&mut out, item, chain, idx, engine, locator, arenas);
@@ -198,9 +198,9 @@ pub(super) fn realize_document_pairs<'a>(
         }
 
         let already_tagged = prev_was_start_tag;
-        prev_was_start_tag = item
-            .to_packed::<TagElem>()
-            .is_some_and(|t| matches!(t.tag, Tag::Start(..)));
+        prev_was_start_tag = item.to_packed::<TagElem>().is_some_and(|t| {
+            matches!(&t.tag, Tag::Start(c, _) if c.elem().name() != "context")
+        });
 
         if !already_tagged
             && (should_wrap_layout_item(item, chain)

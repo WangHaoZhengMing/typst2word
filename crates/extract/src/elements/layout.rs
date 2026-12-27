@@ -711,4 +711,76 @@ Section Two Heading
             other => panic!("expected exact 23pt spacer at start of second section, got {other:?}"),
         }
     }
+
+    #[test]
+    fn pagebreak_before_context_preserves_leading_v_and_explicit_edge_toc_step() {
+        let src = r#"
+#set page(paper: "a4", margin: 65.2pt)
+摘要正文
+
+#pagebreak()
+#context {
+  v(62.77pt)
+  align(center, text(size: 14pt, top-edge: 20.35pt, bottom-edge: -7.0pt)[目#h(21pt)录])
+  v(35.16pt)
+  block(width: 100%, inset: (left: 6.83pt, right: -16.23pt), above: 0pt, below: 0pt, breakable: false, {
+    set text(size: 12pt, top-edge: 14pt, bottom-edge: -4pt)
+    set par(first-line-indent: 0pt, spacing: 0pt, leading: 0pt, justify: false)
+    link(here(), [1#h(12pt)引言#h(4pt)#box(width: 1fr, repeat[.])#h(4pt)1])
+  })
+}
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = compile_world(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+
+        let pb_idx = doc
+            .blocks
+            .iter()
+            .position(|b| matches!(b, BlockNode::PageBreak))
+            .expect("expected PageBreak before context TOC");
+        match &doc.blocks[pb_idx + 1] {
+            BlockNode::Paragraph { content, style, .. } => {
+                assert!(content.is_empty(), "expected empty spacer after pagebreak");
+                assert!(style.resolved_font_size_pt.is_none());
+                let h = style.line_spacing_pt.expect("expected 62.77pt spacer height");
+                assert!(
+                    (h - 62.77).abs() < 0.1,
+                    "expected 62.77pt leading v spacer inside context, got {h}"
+                );
+            }
+            other => panic!("expected 62.77pt leading spacer after pagebreak, got {other:?}"),
+        }
+
+        // The TOC entry inside `block { set text(top-edge: 14pt, bottom-edge: -4pt); link(...) }`
+        // must carry `explicit_top_edge_pt == Some(14.0)` and `uniform_baseline_step_pt == Some(18.0)`.
+        let toc_para = doc.blocks[pb_idx + 2..]
+            .iter()
+            .find_map(|b| match b {
+                BlockNode::Paragraph { id, style, .. }
+                    if (style.left_indent_pt - 6.83).abs() < 0.2 =>
+                {
+                    Some((*id, style))
+                }
+                _ => None,
+            })
+            .expect("expected TOC entry paragraph");
+        assert!(
+            toc_para
+                .1
+                .explicit_top_edge_pt
+                .is_some_and(|v| (v - 14.0).abs() < 0.1),
+            "expected explicit_top_edge_pt=14.0 on TOC entry, got {:?}",
+            toc_para.1.explicit_top_edge_pt
+        );
+        let step_pt = doc
+            .layout(toc_para.0)
+            .and_then(|l| l.paragraph_lines.as_ref())
+            .and_then(|pl| pl.uniform_baseline_step_pt)
+            .expect("expected uniform_baseline_step_pt on TOC entry");
+        assert!(
+            (step_pt - 18.0).abs() < 0.1,
+            "expected 18.0pt baseline step on TOC entry, got {step_pt}"
+        );
+    }
 }

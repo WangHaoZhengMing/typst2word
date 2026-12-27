@@ -73,11 +73,25 @@ impl WordBlockVerticalBox {
                     ink_bottom_offset_pt: 0.02 * fb,
                 }
             }
-            BlockNode::Figure { .. } => Self {
-                carrier: BlockMarginCarrier::Paragraph,
-                ink_top_offset_pt: 0.0,
-                ink_bottom_offset_pt: 0.24 * fb,
-            },
+            BlockNode::Figure {
+                caption,
+                caption_pos,
+                ..
+            } => {
+                let ends_with_table =
+                    crate::objects::WordBlockObjectKind::classify(block).ends_with_table();
+                let starts_with_caption =
+                    caption.is_some() && *caption_pos == ir::CaptionPositionIr::Top;
+                Self {
+                    carrier: if ends_with_table {
+                        BlockMarginCarrier::TableBacked
+                    } else {
+                        BlockMarginCarrier::Paragraph
+                    },
+                    ink_top_offset_pt: if starts_with_caption { 0.14 * fb } else { 0.0 },
+                    ink_bottom_offset_pt: if ends_with_table { 0.0 } else { 0.24 * fb },
+                }
+            }
             BlockNode::EquationBlock(eq) => {
                 let sz = eq.font_size_pt.unwrap_or(fb).max(6.0);
                 let carrier = if eq.numbering_text.is_some() {
@@ -221,8 +235,23 @@ pub fn resolve_paragraph_style_spacing(
 
     // 2. Resolve direct block-to-block gap from `flow.self_span` and `flow.next`.
     if let Some(next) = flow.next {
-        if let (Some(par_spacing_pt), Some(par_leading_pt)) =
-            (style.resolved_par_spacing_pt, style.resolved_par_leading_pt)
+        let base_font_pt = style.resolved_font_size_pt.unwrap_or(11.0).max(6.0);
+        // When a template uses explicit `text(top-edge: ..., bottom-edge: ...)` with
+        // `par(leading: 0pt, spacing: 0pt)` (e.g. `12pt` body on a `23.4pt` 1.5x line grid),
+        // the `11.4pt` inter-line ink gap is already carried by Word's `w:line`, NOT by `w:after`.
+        let eff_leading_pt = style.resolved_par_leading_pt.map(|par_leading_pt| {
+            let line_step_gap_pt = node_layout
+                .and_then(|l| l.paragraph_lines.as_ref())
+                .and_then(|p| p.uniform_baseline_step_pt)
+                .map_or(0.0, |step| (step - base_font_pt).max(0.0));
+            par_leading_pt.max(line_step_gap_pt)
+        });
+        let mut solved_explicit_edge_gap = false;
+        if let (Some(par_spacing_pt), Some(par_leading_pt), Some(eff_leading_pt)) = (
+            style.resolved_par_spacing_pt,
+            style.resolved_par_leading_pt,
+            eff_leading_pt,
+        )
             && (par_spacing_pt - par_leading_pt).abs() < 0.1
             && let (Some((pa, bottom_a)), Some((pb, top_b))) = (
                 flow.self_span.end_page_and_bottom_y(),
@@ -232,8 +261,11 @@ pub fn resolve_paragraph_style_spacing(
             && top_b >= bottom_a
         {
             let gap_pt = top_b - bottom_a;
-            if gap_pt > par_leading_pt + 1.5 && gap_pt <= 48.0 {
-                style.space_after_pt = (gap_pt - par_leading_pt).max(0.0);
+            if gap_pt > eff_leading_pt + 1.5 && gap_pt <= 48.0 {
+                style.space_after_pt = (gap_pt - eff_leading_pt).max(0.0);
+                if style.explicit_top_edge_pt.is_some() {
+                    solved_explicit_edge_gap = true;
+                }
             }
         }
         // Honor negative `#v(...)` between same-page blocks (e.g. `•••` + `#v(-5pt)` + `raw`),
@@ -252,7 +284,9 @@ pub fn resolve_paragraph_style_spacing(
                     (style.space_after_pt - (par_leading_pt - gap_pt)).max(0.0);
             }
         }
-        apply_direct_paragraph_transition(&mut style.space_after_pt, flow.self_span, next);
+        if !solved_explicit_edge_gap {
+            apply_direct_paragraph_transition(&mut style.space_after_pt, flow.self_span, next);
+        }
     }
 
     // 3. Resolve any additional trailing transitions (e.g. list item sibling gaps or outer block gaps).
@@ -327,8 +361,25 @@ pub fn solve_container_and_figure_flow_spacing(
                 solved_nodes.entry(id_b).or_default().before_dxa = Some(0);
             }
             match &blocks[idx] {
-                BlockNode::ShapeBlock(_) | BlockNode::Figure { .. } => {
+                BlockNode::ShapeBlock(_) => {
                     solved_nodes.entry(id_a).or_default().after_dxa = Some(0);
+                }
+                BlockNode::Figure { .. } => {
+                    let ends_with_table =
+                        crate::objects::WordBlockObjectKind::classify(&blocks[idx])
+                            .ends_with_table();
+                    if ends_with_table {
+                        if pb == pa + 1 {
+                            apply_table_backed_post_gap(
+                                id_a,
+                                &mut blocks[idx + 1],
+                                next_font_pt,
+                                solved_nodes,
+                            );
+                        }
+                    } else {
+                        solved_nodes.entry(id_a).or_default().after_dxa = Some(0);
+                    }
                 }
                 BlockNode::EquationBlock(eq) => {
                     solved_nodes.entry(id_a).or_default().after_dxa = Some(0);
@@ -403,33 +454,6 @@ pub fn solve_container_and_figure_flow_spacing(
             BlockNode::HorizontalRule { .. } if !id_b.is_unset() => {
                 solved_nodes.entry(id_b).or_default().before_dxa = Some(pt_to_dxa(needed_gap_pt));
             }
-            BlockNode::Heading {
-                id: id_b,
-                level,
-                numbering,
-                content,
-                align,
-                hanging_indent_pt,
-                ..
-            } if !id_b.is_unset() && (0.0..=150.0).contains(&gap_pt) => {
-                let compact_after =
-                    matches!(blocks.get(idx + 2), Some(BlockNode::Paragraph { .. }));
-                let def = crate::objects::heading::HeadingConstruct::solve_with_metrics(
-                    *level,
-                    numbering.as_deref(),
-                    content,
-                    *align,
-                    *hanging_indent_pt,
-                    false,
-                    compact_after,
-                    &ir.font_metrics,
-                );
-                let needed_dxa = pt_to_dxa(needed_gap_pt);
-                if needed_dxa >= def.before_dxa + 60 {
-                    let slot = &mut solved_nodes.entry(*id_b).or_default().before_dxa;
-                    *slot = Some(slot.unwrap_or(0).max(needed_dxa));
-                }
-            }
             _ => {}
         }
 
@@ -447,8 +471,21 @@ pub fn solve_container_and_figure_flow_spacing(
         }
 
         match &blocks[idx] {
-            BlockNode::HorizontalRule { .. } | BlockNode::Figure { .. } => {
+            BlockNode::HorizontalRule { .. } => {
                 solved_nodes.entry(id_a).or_default().after_dxa = Some(pt_to_dxa(needed_gap_pt));
+            }
+            BlockNode::Figure { .. } => {
+                if box_a.carrier == BlockMarginCarrier::TableBacked {
+                    apply_table_backed_post_gap(
+                        id_a,
+                        &mut blocks[idx + 1],
+                        needed_gap_pt,
+                        solved_nodes,
+                    );
+                } else {
+                    solved_nodes.entry(id_a).or_default().after_dxa =
+                        Some(pt_to_dxa(needed_gap_pt));
+                }
             }
             BlockNode::ShapeBlock(_) => {
                 let needed_dxa = pt_to_dxa(needed_gap_pt);
@@ -480,39 +517,180 @@ pub fn solve_container_and_figure_flow_spacing(
                     solved_nodes,
                 );
             }
-            BlockNode::Heading {
-                id: id_a,
-                level,
-                numbering,
-                content,
-                align,
-                hanging_indent_pt,
-                ..
-            } if !matches!(blocks[idx + 1], BlockNode::Heading { .. })
-                && (0.0..=150.0).contains(&gap_pt) =>
-            {
-                let collapse_before = idx == 0
-                    || matches!(
-                        blocks[idx - 1],
-                        BlockNode::PageBreak | BlockNode::ColumnBreak
+            _ => {}
+        }
+    }
+}
+
+/// Bidirectionally solve exact `before_dxa` / `after_dxa` for every same-page adjacent pair
+/// involving a `BlockNode::Heading` (including `Heading -> Heading`, `Paragraph -> Heading`,
+/// and `Heading -> Paragraph`) using exact Word line-box ascent/descent (`a_word`, `d_word`)
+/// and Typst baseline-to-baseline (or span) measurements.
+///
+/// Must run AFTER per-paragraph `resolve_paragraph_style_spacing` and `paragraph_line` solving
+/// so every paragraph's final `w:line` and `space_after_pt` are known.
+pub fn solve_heading_flow_spacing(
+    blocks: &mut [BlockNode],
+    ir: &DocumentIr,
+    solved_nodes: &mut BTreeMap<NodeId, SolvedNodeLayout>,
+) {
+    let resolver = crate::font_metrics::FontMetricsResolver::new(&ir.font_metrics);
+
+    let text_block_word_ascent_descent =
+        |block: &BlockNode,
+         next_is_para: bool,
+         solved: &BTreeMap<NodeId, SolvedNodeLayout>|
+         -> Option<(f64, f64, f64)> {
+            match block {
+                BlockNode::Paragraph {
+                    id, content, style, ..
+                } => {
+                    let sz_pt = style
+                        .resolved_font_size_pt
+                        .unwrap_or_else(|| ir::dominant_inline_font_size_pt(content, 11.0))
+                        .max(6.0);
+                    let has_cjk = crate::objects::paragraph::content_has_cjk_chars(content);
+                    let dom_font = content.iter().find_map(|inl| match inl {
+                        ir::InlineNode::Text(r) if !r.text.trim().is_empty() => {
+                            r.font_family.as_deref()
+                        }
+                        _ => None,
+                    });
+                    let w_line_240 = solved
+                        .get(id)
+                        .and_then(|s| s.paragraph_line.map(|p| p.line_dxa))
+                        .unwrap_or_else(|| {
+                            crate::objects::paragraph::compute_line_spacing_dxa_with_metrics(
+                                content,
+                                style.line_spacing_pt,
+                                &ir.font_metrics,
+                                ir.layout(*id).and_then(|l| l.paragraph_lines.as_ref()),
+                            )
+                        });
+                    let (a_word, d_word, _) = resolver.word_line_ascent_descent_total_pt(
+                        dom_font, sz_pt, has_cjk, w_line_240,
                     );
-                let compact_after = matches!(blocks[idx + 1], BlockNode::Paragraph { .. });
-                let def = crate::objects::heading::HeadingConstruct::solve_with_metrics(
-                    *level,
-                    numbering.as_deref(),
+                    Some((sz_pt, a_word, d_word))
+                }
+                BlockNode::Heading {
+                    level,
+                    numbering,
                     content,
-                    *align,
-                    *hanging_indent_pt,
-                    collapse_before,
-                    compact_after,
-                    &ir.font_metrics,
-                );
-                let needed_dxa = pt_to_dxa(needed_gap_pt);
-                if needed_dxa >= def.after_dxa + 60 {
-                    solved_nodes.entry(*id_a).or_default().after_dxa = Some(needed_dxa);
+                    align,
+                    hanging_indent_pt,
+                    ..
+                } => {
+                    let default_sz = match level {
+                        1 => 15.4,
+                        2 => 13.2,
+                        _ => 11.0,
+                    };
+                    let sz_pt = ir::dominant_inline_font_size_pt(content, default_sz).max(6.0);
+                    let has_cjk = crate::objects::paragraph::content_has_cjk_chars(content);
+                    let dom_font = content.iter().find_map(|inl| match inl {
+                        ir::InlineNode::Text(r) if !r.text.trim().is_empty() => {
+                            r.font_family.as_deref()
+                        }
+                        _ => None,
+                    });
+                    let hc = crate::objects::heading::HeadingConstruct::solve_with_metrics(
+                        *level,
+                        numbering.as_deref(),
+                        content,
+                        *align,
+                        *hanging_indent_pt,
+                        false,
+                        next_is_para,
+                        &ir.font_metrics,
+                    );
+                    let (a_word, d_word, _) = resolver.word_line_ascent_descent_total_pt(
+                        dom_font,
+                        sz_pt,
+                        has_cjk,
+                        hc.line_dxa,
+                    );
+                    Some((sz_pt, a_word, d_word))
+                }
+                _ => None,
+            }
+        };
+
+    for idx in 0..blocks.len().saturating_sub(1) {
+        let a_is_heading = matches!(blocks[idx], BlockNode::Heading { .. });
+        let b_is_heading = matches!(blocks[idx + 1], BlockNode::Heading { .. });
+        if !a_is_heading && !b_is_heading {
+            continue;
+        }
+
+        let id_a = blocks[idx].node_id();
+        let id_b = blocks[idx + 1].node_id();
+        if id_a.is_unset() || id_b.is_unset() {
+            continue;
+        }
+        let (Some(lay_a), Some(lay_b)) = (ir.layout(id_a), ir.layout(id_b)) else {
+            continue;
+        };
+        let (Some((pa, bottom_a)), Some((pb, top_b))) = (
+            lay_a.span.end_page_and_bottom_y(),
+            lay_b.span.start_page_and_top_y(),
+        ) else {
+            continue;
+        };
+        if pa != pb {
+            continue;
+        }
+        let span_gap_pt = top_b - bottom_a;
+        if !(-4.0..=150.0).contains(&span_gap_pt) {
+            continue;
+        }
+
+        let a_next_is_para = matches!(blocks[idx + 1], BlockNode::Paragraph { .. });
+        let b_next_is_para = matches!(blocks.get(idx + 2), Some(BlockNode::Paragraph { .. }));
+        let metrics_a = text_block_word_ascent_descent(&blocks[idx], a_next_is_para, solved_nodes);
+        let metrics_b =
+            text_block_word_ascent_descent(&blocks[idx + 1], b_next_is_para, solved_nodes);
+
+        let needed_pt = if let (Some((_, _, d_word_a)), Some((_, a_word_b, _))) =
+            (metrics_a, metrics_b)
+            && let (Some(pl_a), Some(pl_b)) =
+                (lay_a.paragraph_lines.as_ref(), lay_b.paragraph_lines.as_ref())
+            && pl_b.first_baseline_y_pt > pl_a.last_baseline_y_pt
+        {
+            (pl_b.first_baseline_y_pt - pl_a.last_baseline_y_pt - d_word_a - a_word_b)
+                .clamp(0.0, 150.0)
+        } else {
+            let ink_bottom_a = match metrics_a {
+                Some((sz_a, _, d_word_a)) => (d_word_a - 0.20 * sz_a).max(0.0),
+                None => WordBlockVerticalBox::for_block(&blocks[idx], 11.0).ink_bottom_offset_pt,
+            };
+            let ink_top_b = match metrics_b {
+                Some((sz_b, a_word_b, _)) => (a_word_b - 0.80 * sz_b).max(0.0),
+                None => WordBlockVerticalBox::for_block(&blocks[idx + 1], 11.0).ink_top_offset_pt,
+            };
+            (span_gap_pt - ink_bottom_a - ink_top_b).clamp(0.0, 150.0)
+        };
+
+        let needed_dxa = pt_to_dxa(needed_pt);
+
+        match (a_is_heading, b_is_heading) {
+            (true, true) => {
+                // Heading -> Heading: place the exact target margin on H_a's `w:after` and zero
+                // H_b's `w:before` so `max(after_a, before_b) == needed_dxa` (both growing and shrinking).
+                solved_nodes.entry(id_a).or_default().after_dxa = Some(needed_dxa);
+                solved_nodes.entry(id_b).or_default().before_dxa = Some(0);
+            }
+            (false, true) => {
+                solved_nodes.entry(id_b).or_default().before_dxa = Some(needed_dxa);
+                if let BlockNode::Paragraph { style, .. } = &mut blocks[idx]
+                    && style.space_after_pt > needed_pt
+                {
+                    style.space_after_pt = needed_pt;
                 }
             }
-            _ => {}
+            (true, false) => {
+                solved_nodes.entry(id_a).or_default().after_dxa = Some(needed_dxa);
+            }
+            (false, false) => unreachable!(),
         }
     }
 }
@@ -1061,6 +1239,348 @@ mod tests {
         assert!(
             after_dxa >= 1900 && after_dxa <= 2000,
             "expected after_dxa near 1960 (100pt - 2pt), got {after_dxa}"
+        );
+    }
+
+    #[test]
+    fn explicit_text_edge_body_paragraphs_do_not_double_count_space_after() {
+        let mut style = ParagraphStyleIr {
+            resolved_font_size_pt: Some(12.0),
+            resolved_default_font_size_pt: Some(12.0),
+            resolved_par_spacing_pt: Some(0.0),
+            resolved_par_leading_pt: Some(0.0),
+            explicit_top_edge_pt: Some(16.8),
+            line_spacing_pt: Some(0.0),
+            ..Default::default()
+        };
+        let self_span = BlockLayoutSpanIr::SinglePage {
+            page_idx: 0,
+            top_y_pt: 100.0,
+            bottom_y_pt: 112.0,
+            x_pt: 90.0,
+        };
+        let next_span = BlockLayoutSpanIr::SinglePage {
+            page_idx: 0,
+            top_y_pt: 123.4,
+            bottom_y_pt: 135.4,
+            x_pt: 90.0,
+        };
+        let node_layout = NodeReferenceLayout {
+            span: self_span,
+            paragraph_lines: Some(ir::ParagraphLineMetricsIr {
+                line_count: 2,
+                first_baseline_y_pt: 86.2,
+                last_baseline_y_pt: 109.6,
+                uniform_baseline_step_pt: Some(23.4),
+                has_tall_inline_object: false,
+            }),
+            flow: Some(FlowMeasureIr {
+                self_span,
+                next: Some(NextBlockLayoutMeasureIr {
+                    kind: NextBlockKindIr::Paragraph,
+                    span: next_span,
+                    prev_font_pt: 12.0,
+                    next_font_pt: 12.0,
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        resolve_paragraph_style_spacing(
+            &mut style,
+            Some(&node_layout),
+            PageVerticalBand {
+                content_top_pt: 70.9,
+                content_bottom_pt: 771.0,
+            },
+        );
+        assert!(
+            style.space_after_pt.abs() < 0.05,
+            "11.4pt ink gap on a 23.4pt explicit-edge line grid must stay in w:line, not w:after (got {}pt)",
+            style.space_after_pt
+        );
+    }
+
+    #[test]
+    fn empty_exact_spacer_does_not_synthesize_adjacent_font_size_space_after() {
+        let spacer_style = ParagraphStyleIr {
+            line_spacing_pt: Some(62.77),
+            space_before_pt: 0.0,
+            space_after_pt: 0.0,
+            resolved_font_size_pt: None,
+            ..Default::default()
+        };
+        let next_para = BlockNode::Paragraph {
+            id: NodeId(2),
+            content: vec![ir::InlineNode::Text(ir::TextRunIr {
+                text: "目录".to_string(),
+                font_size_pt: Some(14.0),
+                ..Default::default()
+            })],
+            style: ParagraphStyleIr::default(),
+            bookmark: None,
+        };
+        let solved = crate::objects::paragraph::ParagraphConstruct::solve_adjacent_paragraph_style(
+            &[],
+            &spacer_style,
+            Some(&next_para),
+        );
+        assert!(
+            solved.space_after_pt.abs() < 0.01,
+            "empty exact-height spacer must keep space_after_pt=0, got {}pt",
+            solved.space_after_pt
+        );
+    }
+
+    #[test]
+    fn bidirectional_heading_flow_spacing_solves_h1_h2_and_shrinks_para_to_h2() {
+        use crate::WordDocument;
+        use ir::HAlignIr;
+
+        let mut doc = DocumentIr::default();
+        doc.page_setup = PageSetupIr {
+            width_pt: 595.3,
+            height_pt: 841.9,
+            margin_top_pt: 70.9,
+            margin_bottom_pt: 70.9,
+            margin_left_pt: 90.7,
+            margin_right_pt: 70.9,
+            ..Default::default()
+        };
+
+        let h1_id = NodeId(1);
+        let h2_id = NodeId(2);
+        let p_id = NodeId(3);
+        let h2_next_id = NodeId(4);
+
+        let mk_run = |text: &str, font: &str, size: f64| {
+            vec![ir::InlineNode::Text(ir::TextRunIr {
+                text: text.to_string(),
+                font_family: Some(font.to_string()),
+                font_size_pt: Some(size),
+                ..Default::default()
+            })]
+        };
+
+        doc.blocks = vec![
+            BlockNode::Heading {
+                id: h1_id,
+                level: 1,
+                numbering: None,
+                content: mk_run("1 引言", "SimHei", 15.0),
+                align: HAlignIr::Left,
+                left_indent_pt: 0.0,
+                hanging_indent_pt: 0.0,
+                box_style: None,
+                bookmark: None,
+            },
+            BlockNode::Heading {
+                id: h2_id,
+                level: 2,
+                numbering: None,
+                content: mk_run("1.1 背景", "SimHei", 14.0),
+                align: HAlignIr::Left,
+                left_indent_pt: 0.0,
+                hanging_indent_pt: 0.0,
+                box_style: None,
+                bookmark: None,
+            },
+            BlockNode::Paragraph {
+                id: p_id,
+                content: mk_run("正文段落。", "SimSun", 12.0),
+                style: ParagraphStyleIr {
+                    resolved_font_size_pt: Some(12.0),
+                    resolved_default_font_size_pt: Some(12.0),
+                    resolved_par_spacing_pt: Some(0.0),
+                    resolved_par_leading_pt: Some(0.0),
+                    explicit_top_edge_pt: Some(16.8),
+                    line_spacing_pt: Some(0.0),
+                    ..Default::default()
+                },
+                bookmark: None,
+            },
+            BlockNode::Heading {
+                id: h2_next_id,
+                level: 2,
+                numbering: None,
+                content: mk_run("1.2 内容", "SimHei", 14.0),
+                align: HAlignIr::Left,
+                left_indent_pt: 0.0,
+                hanging_indent_pt: 0.0,
+                box_style: None,
+                bookmark: None,
+            },
+        ];
+
+        // Typst baselines: H1=123.1, H2=159.0 (dy=35.9), P=185.6 (dy=26.6), H2_next=209.0 (dy=23.4)
+        let add_lay = |doc: &mut DocumentIr, id: NodeId, top: f64, bot: f64, base: f64, step: f64| {
+            let span = BlockLayoutSpanIr::SinglePage {
+                page_idx: 0,
+                top_y_pt: top,
+                bottom_y_pt: bot,
+                x_pt: 90.7,
+            };
+            doc.reference_layout.insert(
+                id,
+                NodeReferenceLayout {
+                    span,
+                    paragraph_lines: Some(ir::ParagraphLineMetricsIr {
+                        line_count: 1,
+                        first_baseline_y_pt: base,
+                        last_baseline_y_pt: base,
+                        uniform_baseline_step_pt: Some(step),
+                        has_tall_inline_object: false,
+                    }),
+                    ..Default::default()
+                },
+            );
+        };
+        add_lay(&mut doc, h1_id, 108.1, 123.1, 123.1, 29.8);
+        add_lay(&mut doc, h2_id, 145.0, 159.0, 159.0, 25.0);
+        add_lay(&mut doc, p_id, 173.6, 185.6, 185.6, 23.4);
+        add_lay(&mut doc, h2_next_id, 195.0, 209.0, 209.0, 25.0);
+
+        let word_doc = WordDocument::from_ir(&doc);
+        // Heading -> Heading zeroes H2's `before_dxa` and places the exact solved gap on H1's `after_dxa`.
+        assert_eq!(word_doc.solved_before_dxa(h2_id), Some(0));
+        let h1_after = word_doc.solved_after_dxa(h1_id).unwrap_or(-1);
+        assert!(
+            (200..=340).contains(&h1_after),
+            "expected compact solved H1->H2 after_dxa (~305 dxa), got {h1_after}"
+        );
+        // Paragraph -> H2 with tight 23.4pt baseline step must shrink H2's default 12pt (240 dxa) before_dxa to ~0.
+        let h2_next_before = word_doc.solved_before_dxa(h2_next_id).unwrap_or(999);
+        assert!(
+            h2_next_before <= 40,
+            "expected Paragraph->H2 before_dxa to shrink near 0dxa, got {h2_next_before}"
+        );
+    }
+
+    #[test]
+    fn explicit_text_edge_semantic_table_cell_preserves_vertical_inset() {
+        let role = crate::TableCellRole::SemanticTable {
+            has_list: false,
+            has_explicit_text_edge: true,
+        };
+        let margins = crate::WordCellMarginsDxa::solve(1.0, 1.0, 3.0, 3.0, role);
+        assert_eq!(margins.top_dxa, 20);
+        assert_eq!(margins.bottom_dxa, 20);
+    }
+
+    #[test]
+    fn figure_top_caption_table_transfers_post_gap_without_clobbering_caption_after() {
+        use crate::WordDocument;
+        use ir::{BordersIr, CaptionPositionIr, HAlignIr, SidesPtIr, VAlignIr};
+
+        let mut doc = DocumentIr::default();
+        doc.page_setup = PageSetupIr {
+            width_pt: 595.3,
+            height_pt: 841.9,
+            margin_top_pt: 70.9,
+            margin_bottom_pt: 70.9,
+            margin_left_pt: 90.7,
+            margin_right_pt: 70.9,
+            ..Default::default()
+        };
+        let fig_id = NodeId(10);
+        let tbl_id = NodeId(11);
+        let next_p_id = NodeId(12);
+
+        let tbl = BlockNode::Table(ir::TableIr {
+            id: tbl_id,
+            kind: TableKindIr::SemanticTable,
+            cols: vec![ir::TableColTrackIr::Fixed { width_pt: 200.0 }],
+            row_heights_pt: vec![17.8],
+            header_rows: 1,
+            footer_rows: 0,
+            rows: vec![ir::TableRowIr {
+                height_pt: None,
+                is_header: true,
+                is_footer: false,
+                cells: vec![ir::TableCellIr {
+                    x: 0,
+                    y: 0,
+                    colspan: 1,
+                    rowspan: 1,
+                    fill: None,
+                    borders: BordersIr::default(),
+                    inset: SidesPtIr {
+                        top: 1.0,
+                        right: 1.0,
+                        bottom: 1.0,
+                        left: 1.0,
+                    },
+                    halign: HAlignIr::Center,
+                    valign: VAlignIr::Center,
+                    is_header_cell: true,
+                    blocks: Vec::new(),
+                }],
+            }],
+            align: HAlignIr::Center,
+            left_indent_pt: 0.0,
+            summary: None,
+        });
+
+        doc.blocks = vec![
+            BlockNode::Figure {
+                id: fig_id,
+                kind: ir::FigureKindIr::Table,
+                body: vec![tbl],
+                caption: Some(vec![ir::InlineNode::Text(ir::TextRunIr {
+                    text: "表 1-1 测试表".to_string(),
+                    font_size_pt: Some(10.5),
+                    ..Default::default()
+                })]),
+                caption_pos: CaptionPositionIr::Top,
+                bookmark: None,
+            },
+            BlockNode::Paragraph {
+                id: next_p_id,
+                content: vec![ir::InlineNode::Text(ir::TextRunIr {
+                    text: "表后正文。".to_string(),
+                    font_size_pt: Some(12.0),
+                    ..Default::default()
+                })],
+                style: ParagraphStyleIr::default(),
+                bookmark: None,
+            },
+        ];
+
+        doc.reference_layout.insert(
+            fig_id,
+            NodeReferenceLayout {
+                span: BlockLayoutSpanIr::SinglePage {
+                    page_idx: 0,
+                    top_y_pt: 200.0,
+                    bottom_y_pt: 338.0,
+                    x_pt: 90.7,
+                },
+                ..Default::default()
+            },
+        );
+        doc.reference_layout.insert(
+            next_p_id,
+            NodeReferenceLayout {
+                span: BlockLayoutSpanIr::SinglePage {
+                    page_idx: 0,
+                    top_y_pt: 356.0,
+                    bottom_y_pt: 368.0,
+                    x_pt: 90.7,
+                },
+                ..Default::default()
+            },
+        );
+
+        let word_doc = WordDocument::from_ir(&doc);
+        // Post-table gap must transfer onto the following paragraph's `space_before_pt`, leaving `fig_id`'s top caption `after_dxa` unset.
+        assert_eq!(word_doc.solved_after_dxa(fig_id), None);
+        let next_before_pt = match &word_doc.blocks[1] {
+            BlockNode::Paragraph { style, .. } => style.space_before_pt,
+            other => panic!("expected following paragraph, got {other:?}"),
+        };
+        assert!(
+            (8.0..=20.0).contains(&next_before_pt),
+            "expected post-table gap transferred to next paragraph space_before_pt, got {next_before_pt}"
         );
     }
 }

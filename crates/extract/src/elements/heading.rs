@@ -103,6 +103,23 @@ impl<'a> ExtractorContext<'a> {
             }),
             children,
         );
+        let heading_font_pt = ir::dominant_inline_font_size_pt(&content, 14.0).max(6.0);
+        if let Some(mut pl) = self.collect_paragraph_line_metrics(&content_nodes, heading_font_pt) {
+            if pl.uniform_baseline_step_pt.is_none() {
+                let chain = self.scoped_style_chain(Some(loc));
+                let lead_pt = Self::resolve_length_pt(
+                    chain.get(typst::model::ParElem::leading),
+                    heading_font_pt,
+                );
+                pl.uniform_baseline_step_pt =
+                    Self::explicit_text_edge_line_step_pt(chain, heading_font_pt, lead_pt);
+            }
+            self.layout
+                .reference_layout
+                .entry(id)
+                .or_default()
+                .paragraph_lines = Some(pl);
+        }
         self.report.headings_count += 1;
         blocks.push(BlockNode::Heading {
             id,

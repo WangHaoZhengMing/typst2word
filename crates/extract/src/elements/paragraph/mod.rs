@@ -114,8 +114,8 @@ impl<'a> ExtractorContext<'a> {
             base_font_pt
         };
         let line_leading_pt = Self::resolve_length_pt(par.leading.get(chain), par_em_pt);
-        let explicit_line_step_pt =
-            Self::explicit_text_edge_line_step_pt(chain, par_em_pt, line_leading_pt);
+        let (explicit_top_edge_pt, explicit_line_step_pt) = self
+            .resolve_explicit_text_edge_metrics(children, Some(loc), par_em_pt, line_leading_pt);
         let leading_pt = Self::resolve_length_pt(par.leading.get(chain), default_font_pt);
         let spacing_pt = Self::resolve_length_pt(par.spacing.get(chain), default_font_pt);
         let ends_with_explicit_linebreak = matches!(content.last(), Some(InlineNode::LineBreak));
@@ -195,6 +195,7 @@ impl<'a> ExtractorContext<'a> {
             resolved_default_font_size_pt: Some(default_font_pt),
             resolved_par_spacing_pt: Some(spacing_pt),
             resolved_par_leading_pt: Some(leading_pt),
+            explicit_top_edge_pt,
             locale,
             dir,
             ..Default::default()

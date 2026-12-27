@@ -593,7 +593,14 @@ impl<'a> ExtractorContext<'a> {
         let line_leading_pt = Self::resolve_length_pt(chain_leading, par_em_pt);
         let default_leading_pt = Self::resolve_length_pt(chain_leading, chain_font_pt);
         let default_spacing_pt = Self::resolve_length_pt(chain_spacing, chain_font_pt);
-        let (id, para_lines) = if !inlines.is_empty() {
+        let (explicit_top_edge_pt, explicit_line_step_pt) = self
+            .resolve_explicit_text_edge_metrics(
+                stray,
+                state.scope_loc.or(self.scope.active_scope_loc),
+                par_em_pt,
+                line_leading_pt,
+            );
+        let (id, mut para_lines) = if !inlines.is_empty() {
             let id = self.alloc_node_with_fragments(
                 Span::detached(),
                 None,
@@ -606,6 +613,12 @@ impl<'a> ExtractorContext<'a> {
         } else {
             (ir::NodeId::UNSET, None)
         };
+        if let Some(step_pt) = explicit_line_step_pt
+            && let Some(ref mut pl) = para_lines
+            && pl.uniform_baseline_step_pt.is_none()
+        {
+            pl.uniform_baseline_step_pt = Some(step_pt);
+        }
         stray.clear();
         if !inlines.is_empty() {
             if let Some(pl) = para_lines {
@@ -632,6 +645,7 @@ impl<'a> ExtractorContext<'a> {
             style.resolved_default_font_size_pt = Some(chain_font_pt);
             style.resolved_par_spacing_pt = Some(default_spacing_pt);
             style.resolved_par_leading_pt = Some(default_leading_pt);
+            style.explicit_top_edge_pt = explicit_top_edge_pt;
             style.locale = chain_locale;
             style.dir = chain_dir;
             blocks.push(BlockNode::Paragraph {

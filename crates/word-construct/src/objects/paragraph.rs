@@ -158,6 +158,12 @@ impl ParagraphConstruct {
         style: &ParagraphStyleIr,
         next_block: Option<&BlockNode>,
     ) -> ParagraphStyleIr {
+        // Empty exact-height spacer paragraphs (`#v(H)` / `#block(height: H)[ ]`) carry no text
+        // runs and must never synthesize a bogus font-size-transition `w:after` against the next
+        // paragraph's font size.
+        if content.is_empty() && style.resolved_font_size_pt.is_none() {
+            return style.clone();
+        }
         let mut adj_style = style.clone();
         if style.space_after_pt <= 8.0
             && let Some(BlockNode::Paragraph {

@@ -190,10 +190,19 @@ impl BlockSequenceNeighborContext {
             matches!(b, BlockNode::PageBreak | BlockNode::ColumnBreak)
         });
         let heading_compact_after = matches!(next, Some(BlockNode::Paragraph { .. }));
-        let figure_keep_with_next = matches!(
-            next,
-            Some(BlockNode::Paragraph { style, .. }) if style.sticky
+        let is_top_caption_figure = matches!(
+            block,
+            BlockNode::Figure {
+                caption: Some(_),
+                caption_pos: ir::CaptionPositionIr::Top,
+                ..
+            }
         );
+        let figure_keep_with_next = is_top_caption_figure
+            || matches!(
+                next,
+                Some(BlockNode::Paragraph { style, .. }) if style.sticky
+            );
 
         let id = block.node_id();
         let figure_pre_spacer_after_dxa = if !collapse_before
@@ -205,7 +214,14 @@ impl BlockSequenceNeighborContext {
         } else {
             None
         };
-        let figure_after_dxa = doc.solved_after_dxa(id).unwrap_or(60);
+        // For top-caption figures (e.g. tables), `figure_after_dxa` is the internal gap between
+        // the caption and the table (`~4pt`), NOT the post-table gap (which transfers to the
+        // following block's `w:before` via `TableBacked` spacing).
+        let figure_after_dxa = if is_top_caption_figure {
+            80
+        } else {
+            doc.solved_after_dxa(id).unwrap_or(60)
+        };
 
         let (equation_before_dxa, equation_after_dxa) =
             if let BlockNode::EquationBlock(eq) = block {

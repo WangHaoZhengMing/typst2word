@@ -20,7 +20,8 @@ use crate::objects::shape::{
 use crate::objects::text_run::run_has_cjk;
 use crate::pipeline::flow_spacing::{
     PageVerticalBand, resolve_adjacent_paragraph_spacing, resolve_paragraph_style_spacing,
-    solve_container_and_figure_flow_spacing, solve_list_inter_item_spacing,
+    solve_container_and_figure_flow_spacing, solve_heading_flow_spacing,
+    solve_list_inter_item_spacing,
 };
 use crate::table::{
     lower_containers_in_blocks, merge_split_styled_containers,
@@ -496,6 +497,7 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                 }
             }
             resolve_adjacent_paragraph_spacing(blk_list);
+            solve_heading_flow_spacing(blk_list, ir, &mut solved_nodes);
         };
         visit_page_setup_blocks_mut(ps, &mut resolve_blocks);
         visit_block_list_mut(sec_blocks, &mut resolve_blocks);

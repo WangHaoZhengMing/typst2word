@@ -85,7 +85,7 @@ impl<'a> DocxWriter<'a> {
         if !collapse_before
             && let Some(before_dxa) = self.doc.solved_before_dxa(id)
         {
-            construct.before_dxa = construct.before_dxa.max(before_dxa);
+            construct.before_dxa = before_dxa;
         }
         if let Some(after_dxa) = self.doc.solved_after_dxa(id) {
             construct.after_dxa = after_dxa;

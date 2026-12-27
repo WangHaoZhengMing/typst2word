@@ -83,6 +83,9 @@ pub struct ParagraphStyleIr {
     /// Scoped `StyleChain` resolved `par.leading` (`pt`, with local `em` evaluated).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolved_par_leading_pt: Option<f64>,
+    /// Scoped `StyleChain` resolved explicit `text(top-edge: <length>)` (`pt`), when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_top_edge_pt: Option<f64>,
     /// Extra bottom padding (`pt`) inherited from an enclosing unstyled `#pad` / `#block(inset: ...)`.
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub pad_bottom_pt: f64,
@@ -118,6 +121,7 @@ impl Default for ParagraphStyleIr {
             resolved_default_font_size_pt: None,
             resolved_par_spacing_pt: None,
             resolved_par_leading_pt: None,
+            explicit_top_edge_pt: None,
             pad_bottom_pt: 0.0,
             locale: None,
             dir: None,

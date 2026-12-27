@@ -135,20 +135,61 @@ impl PageMarginCalibration {
         first_block_is_cjk: bool,
         font_metrics: &BTreeMap<String, FontFaceMetricsIr>,
     ) -> (f64, f64) {
+        self.margins_for_first_line_with_metrics_and_top_edge(
+            top_pt,
+            bottom_pt,
+            font_family,
+            font_size_pt,
+            first_block_is_cjk,
+            None,
+            font_metrics,
+        )
+    }
+
+    /// Calibrate page top/bottom margins accounting for an optional explicit Typst
+    /// `text(top-edge: <length>)` (`explicit_top_edge_pt`) on the section's body text.
+    ///
+    /// Under default `top-edge: "cap-height"`, Typst places the first baseline at `margin_top + cap_h`
+    /// while Word places it at `pgMar.top + a_word` (`cap_h + top_offset`), so Word needs
+    /// `margin_top - top_offset`. When a template specifies an explicit length `top-edge: T`
+    /// (e.g. `16.8pt` for 12pt SimSun on a 23.4pt Chinese grid), Typst places the baseline at
+    /// `margin_top + T`, so Word needs `margin_top + T - a_word`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn margins_for_first_line_with_metrics_and_top_edge(
+        self,
+        top_pt: f64,
+        bottom_pt: f64,
+        font_family: Option<&str>,
+        font_size_pt: Option<f64>,
+        first_block_is_cjk: bool,
+        explicit_top_edge_pt: Option<f64>,
+        font_metrics: &BTreeMap<String, FontFaceMetricsIr>,
+    ) -> (f64, f64) {
         match self {
             Self::Preserve => (top_pt, bottom_pt),
             Self::LegacyWord => {
                 // Never inflate explicit zero margins (`margin: 0pt`) into 18pt, and never emit
                 // negative `w:top` (which Word interprets as fixed-margin mode and pushes down).
-                let top_offset = FontMetricsResolver::new(font_metrics)
-                    .first_line_top_overhang_pt(font_family, font_size_pt, first_block_is_cjk);
+                let resolver = FontMetricsResolver::new(font_metrics);
+                let top_offset = resolver.first_line_top_overhang_pt(
+                    font_family,
+                    font_size_pt,
+                    first_block_is_cjk,
+                );
                 let top = if top_pt <= 0.5 {
                     top_pt.max(0.0)
+                } else if let Some(top_edge_pt) = explicit_top_edge_pt {
+                    let sz = font_size_pt.unwrap_or(12.0).clamp(6.0, 72.0);
+                    let paradigm = resolver.resolve_paradigm(font_family, first_block_is_cjk);
+                    let a_word = sz * paradigm.m_ink() + top_offset;
+                    (top_pt + top_edge_pt - a_word).max(18.0)
                 } else {
                     (top_pt - top_offset).max(18.0)
                 };
                 let bottom = if bottom_pt <= 0.5 {
                     bottom_pt.max(0.0)
+                } else if explicit_top_edge_pt.is_some() {
+                    bottom_pt.max(18.0)
                 } else {
                     (bottom_pt - 6.0).max(18.0)
                 };

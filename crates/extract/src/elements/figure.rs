@@ -124,6 +124,7 @@ impl<'a> ExtractorContext<'a> {
                     pos,
                     children,
                 } => {
+                    let had_caption_before = caption_out.is_some();
                     let mut filtered_children = Vec::new();
                     Self::split_figure_body_and_caption(
                         children,
@@ -134,11 +135,20 @@ impl<'a> ExtractorContext<'a> {
                     );
                     if !filtered_children.is_empty() {
                         *saw_body = true;
-                        body_out.push(TreeNode::Group {
-                            group: group.clone(),
-                            pos: *pos,
-                            children: filtered_children,
-                        });
+                        let is_vector_body = Self::is_cetz_group_nodes(&filtered_children)
+                            || Self::is_vector_canvas_nodes(&filtered_children);
+                        if !had_caption_before && caption_out.is_some() && is_vector_body {
+                            // This `Group` was the outer `FigureElem` container whose frame height
+                            // included the stripped `FigureCaption` + `figure.gap`; unwrap its
+                            // vector-canvas children so inner canvases keep their exact height.
+                            body_out.extend(filtered_children);
+                        } else {
+                            body_out.push(TreeNode::Group {
+                                group: group.clone(),
+                                pos: *pos,
+                                children: filtered_children,
+                            });
+                        }
                     }
                 }
                 other => {

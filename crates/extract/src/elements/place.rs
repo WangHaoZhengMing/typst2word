@@ -840,4 +840,49 @@ Next Section Body
             "placed cover table's align: horizon must never set section <w:vAlign w:val=\"center\"/>"
         );
     }
+
+    #[test]
+    fn placed_cover_thin_filled_rect_underlines_inside_context_preserve_width_and_fill() {
+        let src = r#"
+#set page(paper: "a4", margin: 0pt)
+#let fill_row(x, y, w, val) = context {
+  place(top + left, dx: x * 1pt, dy: y * 1pt, box(val))
+  place(top + left, dx: x * 1pt, dy: (y + 18) * 1pt, rect(width: w * 1pt, height: 0.72pt, fill: black, stroke: none))
+}
+#fill_row(195.84, 383.76, 308.4, [专业综合工程实践])
+#fill_row(195.84, 417.84, 308.4, [报告题目])
+"#;
+        let world = TypstWorld::from_str(src, None);
+        let compiled = CompiledTypstDocument::compile(&world).expect("compile");
+        let doc = extract_document_ir(&compiled, &world);
+
+        let underline_rects: Vec<_> = doc
+            .blocks
+            .iter()
+            .flat_map(|b| match b {
+                BlockNode::Paragraph { content, .. } => content.as_slice(),
+                _ => &[],
+            })
+            .filter_map(|inl| match inl {
+                InlineNode::ShapeInline(sh)
+                    if sh.placed_page_relative
+                        && sh.fill.as_deref() == Some("000000")
+                        && sh.width_pt > 250.0 =>
+                {
+                    Some((sh.width_pt, sh.height_pt, sh.placed_offset_pt))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            underline_rects.len(),
+            2,
+            "expected 2 filled black cover underline rects (>250pt wide), got {underline_rects:?} in {:?}",
+            doc.blocks
+        );
+        for (w, h, _) in underline_rects {
+            assert!((w - 308.4).abs() < 1.0, "expected underline width 308.4pt, got {w}");
+            assert!(h <= 2.0, "expected thin underline height <=2pt, got {h}");
+        }
+    }
 }

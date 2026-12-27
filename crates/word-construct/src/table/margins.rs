@@ -12,7 +12,14 @@ pub enum TableCellRole {
     /// A single-cell `#block(fill: ..., stroke: ...)` styled container table.
     StyledContainer,
     /// A semantic data table cell (`#table(...)`).
-    SemanticTable { has_list: bool },
+    ///
+    /// When `has_explicit_text_edge` is true, the cell's text sets explicit `text(top-edge: ...)`
+    /// whose calibrated `w:line` already matches Typst's exact line-box height, so `inset` must
+    /// not be trimmed for uncalibrated Word single-line internal leading.
+    SemanticTable {
+        has_list: bool,
+        has_explicit_text_edge: bool,
+    },
     /// A layout grid cell (`#grid(...)`).
     LayoutGrid { has_list: bool },
 }
@@ -25,8 +32,15 @@ impl TableCellRole {
         match self {
             Self::StyledContainer if inset_top_pt > 0.5 => -1.5,
             Self::StyledContainer => 0.0,
-            Self::SemanticTable { has_list: true } | Self::LayoutGrid { has_list: true } => 3.8,
-            Self::SemanticTable { has_list: false } => 0.6,
+            Self::SemanticTable { has_list: true, .. } | Self::LayoutGrid { has_list: true } => 3.8,
+            Self::SemanticTable {
+                has_list: false,
+                has_explicit_text_edge: true,
+            } => 0.0,
+            Self::SemanticTable {
+                has_list: false,
+                has_explicit_text_edge: false,
+            } => 0.6,
             Self::LayoutGrid { has_list: false } => 2.1,
         }
     }
@@ -37,9 +51,20 @@ impl TableCellRole {
         match (self, inset_bottom_pt > 0.5) {
             (Self::StyledContainer, true) => pt_to_dxa((inset_bottom_pt - 1.0).max(0.0)),
             (Self::StyledContainer, false) => 0,
-            (Self::SemanticTable { has_list: false }, _) => {
-                pt_to_dxa((inset_bottom_pt - 5.4).max(0.0))
-            }
+            (
+                Self::SemanticTable {
+                    has_list: false,
+                    has_explicit_text_edge: true,
+                },
+                _,
+            ) => pt_to_dxa(inset_bottom_pt.max(0.0)),
+            (
+                Self::SemanticTable {
+                    has_list: false,
+                    has_explicit_text_edge: false,
+                },
+                _,
+            ) => pt_to_dxa((inset_bottom_pt - 5.4).max(0.0)),
             (Self::LayoutGrid { has_list: false }, _) => {
                 let top_absorbed_pt = inset_top_pt.clamp(0.0, 2.1);
                 let rem_trim_pt = 4.2 - top_absorbed_pt;

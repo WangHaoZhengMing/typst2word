@@ -12,6 +12,15 @@ use ir::{
 };
 
 impl<'a> ExtractorContext<'a> {
+    /// Resolve an explicit length `text(top-edge: <length>)` (`pt`) when configured.
+    pub(crate) fn explicit_text_top_edge_pt(chain: StyleChain<'_>, font_pt: f64) -> Option<f64> {
+        let TopEdge::Length(top_len) = chain.get(TextElem::top_edge) else {
+            return None;
+        };
+        let top_pt = Self::resolve_length_pt(top_len, font_pt).max(0.0);
+        (top_pt >= 0.40 * font_pt).then_some(top_pt)
+    }
+
     /// When a scope sets an explicit length `text(top-edge: ..., bottom-edge: ...)` (e.g.
     /// `top-edge: 0.86em, bottom-edge: 0.14em`), Typst's line box height + leading determines the
     /// exact baseline step `top_pt + bot_pt + leading_pt` even for 1-line paragraphs and TOC entries.
@@ -20,18 +29,83 @@ impl<'a> ExtractorContext<'a> {
         font_pt: f64,
         leading_pt: f64,
     ) -> Option<f64> {
-        let TopEdge::Length(top_len) = chain.get(TextElem::top_edge) else {
-            return None;
-        };
-        let top_pt = Self::resolve_length_pt(top_len, font_pt).max(0.0);
-        if top_pt < 0.40 * font_pt {
-            return None;
-        }
+        let top_pt = Self::explicit_text_top_edge_pt(chain, font_pt)?;
         let bot_pt = match chain.get(TextElem::bottom_edge) {
             BottomEdge::Length(bot_len) => (-Self::resolve_length_pt(bot_len, font_pt)).max(0.0),
             _ => 0.0,
         };
         Some(top_pt + bot_pt + leading_pt)
+    }
+
+    /// Find the first inner styled element location inside `nodes` that carries an explicit
+    /// `text(top-edge: <length>)` (e.g. `SCOPE_STYLES_LABEL` or `LinkElem` inside an unstyled
+    /// `#block { set text(top-edge: 14pt, bottom-edge: -4pt); link(...) }`).
+    fn find_explicit_text_edge_loc(
+        &self,
+        nodes: &[TreeNode],
+        font_pt: f64,
+    ) -> Option<typst::introspection::Location> {
+        for node in nodes {
+            match node {
+                TreeNode::Element {
+                    elem,
+                    loc,
+                    children,
+                    ..
+                } => {
+                    if Self::is_page_furniture_elem(elem)
+                        || elem.is::<typst::layout::HideElem>()
+                        || elem.is::<typst::text::SubElem>()
+                        || elem.is::<typst::text::SuperElem>()
+                        || elem.is::<typst::model::FootnoteElem>()
+                    {
+                        continue;
+                    }
+                    if self.compiled.semantics.get(*loc).is_some() {
+                        let ch = self.scoped_style_chain(Some(*loc));
+                        if Self::explicit_text_top_edge_pt(ch, font_pt).is_some() {
+                            return Some(*loc);
+                        }
+                    }
+                    if let Some(found) = self.find_explicit_text_edge_loc(children, font_pt) {
+                        return Some(found);
+                    }
+                }
+                TreeNode::Group { children, .. } => {
+                    if let Some(found) = self.find_explicit_text_edge_loc(children, font_pt) {
+                        return Some(found);
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+
+    /// Resolve `(explicit_top_edge_pt, explicit_line_step_pt)` for a paragraph or stray-inline
+    /// block, checking inner scoped styles (e.g. `#block { set text(top-edge: 14pt); link(...) }`)
+    /// before falling back to `base_loc`.
+    pub(crate) fn resolve_explicit_text_edge_metrics(
+        &self,
+        nodes: &[TreeNode],
+        base_loc: Option<typst::introspection::Location>,
+        par_em_pt: f64,
+        fallback_leading_pt: f64,
+    ) -> (Option<f64>, Option<f64>) {
+        if let Some(inner_loc) = self.find_explicit_text_edge_loc(nodes, par_em_pt) {
+            let ch = self.scoped_style_chain(Some(inner_loc));
+            let leading_pt =
+                Self::resolve_length_pt(ch.get(typst::model::ParElem::leading), par_em_pt);
+            return (
+                Self::explicit_text_top_edge_pt(ch, par_em_pt),
+                Self::explicit_text_edge_line_step_pt(ch, par_em_pt, leading_pt),
+            );
+        }
+        let ch = self.scoped_style_chain(base_loc);
+        (
+            Self::explicit_text_top_edge_pt(ch, par_em_pt),
+            Self::explicit_text_edge_line_step_pt(ch, par_em_pt, fallback_leading_pt),
+        )
     }
 
     /// Measure laid-out normal-text baseline Y coordinates and compute the uniform baseline step

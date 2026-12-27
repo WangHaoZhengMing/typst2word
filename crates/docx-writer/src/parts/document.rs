@@ -162,29 +162,53 @@ impl<'a> DocxWriter<'a> {
         self.render_sect_pr_inner(ps.columns, 36.0, self.has_scoped_columns, out);
     }
 
-    pub(crate) fn first_block_first_line_metrics(&self) -> (Option<&str>, Option<f64>, bool) {
-        let first_real_block = self.current_blocks.iter().find(|b| {
-            !matches!(
-                b,
-                BlockNode::Paragraph { content, style, .. }
-                    if content.is_empty() && style.resolved_font_size_pt.is_none()
-            )
-        });
-        let (inlines, default_sz) = match first_real_block {
-            Some(BlockNode::Heading { level, content, .. }) => {
-                let dsz = match level {
-                    1 => 15.4,
-                    2 => 13.2,
-                    _ => 11.0,
-                };
-                (Some(content.as_slice()), Some(dsz))
+    pub(crate) fn first_block_first_line_metrics(
+        &self,
+    ) -> (Option<&str>, Option<f64>, bool, Option<f64>) {
+        // Prefer a body paragraph carrying an explicit `text(top-edge: <length>)` when calibrating
+        // multi-page sections (e.g. a thesis/report body whose pages start with body prose while
+        // page 1 begins with a larger display heading).
+        let explicit_body_para = self.current_blocks.iter().find_map(|b| match b {
+            BlockNode::Paragraph { content, style, .. }
+                if !content.is_empty() && style.explicit_top_edge_pt.is_some() =>
+            {
+                Some((content.as_slice(), style.resolved_font_size_pt, style.explicit_top_edge_pt))
             }
-            Some(BlockNode::Paragraph { content, .. }) => (Some(content.as_slice()), Some(11.0)),
-            Some(BlockNode::Title { content, .. }) => (Some(content.as_slice()), Some(18.0)),
-            _ => (None, None),
-        };
+            _ => None,
+        });
+        let (inlines, default_sz, explicit_top_edge_pt) =
+            if let Some((content, sz, top_edge)) = explicit_body_para {
+                (Some(content), sz.or(Some(12.0)), top_edge)
+            } else {
+                let first_real_block = self.current_blocks.iter().find(|b| {
+                    !matches!(
+                        b,
+                        BlockNode::Paragraph { content, style, .. }
+                            if content.is_empty() && style.resolved_font_size_pt.is_none()
+                    )
+                });
+                match first_real_block {
+                    Some(BlockNode::Heading { level, content, .. }) => {
+                        let dsz = match level {
+                            1 => 15.4,
+                            2 => 13.2,
+                            _ => 11.0,
+                        };
+                        (Some(content.as_slice()), Some(dsz), None)
+                    }
+                    Some(BlockNode::Paragraph { content, style, .. }) => (
+                        Some(content.as_slice()),
+                        style.resolved_font_size_pt.or(Some(11.0)),
+                        style.explicit_top_edge_pt,
+                    ),
+                    Some(BlockNode::Title { content, .. }) => {
+                        (Some(content.as_slice()), Some(18.0), None)
+                    }
+                    _ => (None, None, None),
+                }
+            };
         let Some(inlines) = inlines else {
-            return (None, None, false);
+            return (None, None, false, None);
         };
         let resolver = word_construct::FontMetricsResolver::new(&self.doc.font_metrics);
         let cjk_font = inlines.iter().find_map(|inl| match inl {
@@ -208,7 +232,7 @@ impl<'a> DocxWriter<'a> {
             })
             .or(default_sz);
         let is_cjk = cjk_font.is_some() || word_construct::paragraph::content_has_cjk(inlines);
-        (first_font, font_size_pt, is_cjk)
+        (first_font, font_size_pt, is_cjk, explicit_top_edge_pt)
     }
 
     pub(crate) fn render_sect_pr_inner(
@@ -278,15 +302,17 @@ impl<'a> DocxWriter<'a> {
         };
         let _ = write!(out, r#"<w:pgSz w:w="{w_dxa}" w:h="{h_dxa}"{orient}/>"#);
         let (top_pt, bottom_pt) = if ps.v_align == VAlignIr::Top {
-            let (first_font, first_sz_pt, first_is_cjk) = self.first_block_first_line_metrics();
+            let (first_font, first_sz_pt, first_is_cjk, explicit_top_edge_pt) =
+                self.first_block_first_line_metrics();
             self.options
                 .page_margin_calibration
-                .margins_for_first_line_with_metrics(
+                .margins_for_first_line_with_metrics_and_top_edge(
                     ps.margin_top_pt,
                     ps.margin_bottom_pt,
                     first_font,
                     first_sz_pt,
                     first_is_cjk,
+                    explicit_top_edge_pt,
                     &self.doc.font_metrics,
                 )
         } else {

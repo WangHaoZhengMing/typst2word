@@ -326,6 +326,12 @@ pub fn resolve_table_cell_role(kind: TableKindIr, cell_blocks: &[BlockNode]) -> 
             has_list: cell_blocks
                 .iter()
                 .any(|b| matches!(b, BlockNode::List { .. } | BlockNode::Enum { .. })),
+            has_explicit_text_edge: cell_blocks.iter().any(|b| {
+                matches!(
+                    b,
+                    BlockNode::Paragraph { style, .. } if style.explicit_top_edge_pt.is_some()
+                )
+            }),
         },
         TableKindIr::LayoutGrid => TableCellRole::LayoutGrid {
             has_list: cell_blocks
