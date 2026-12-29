@@ -1,0 +1,60 @@
+name: Conversion regressions
+
+on:
+  pull_request:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: conversion-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  rust:
+    # Some calibration fixtures use macOS fonts, including Times New Roman.
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Core conversion, CLI, host and WASM API
+        run: cargo test --workspace --exclude visual-test --locked --features typst2word/host --no-fail-fast
+      - name: Host without standalone resources
+        run: cargo check --locked -p typst2word --lib --no-default-features --features host
+      - name: Verify the entire fixture catalog without launching Word
+        run: cargo test --locked -p visual-test --no-default-features --lib
+
+  web:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: taiki-e/install-action@cargo-binstall
+      - name: Build the current WebAssembly bindings
+        run: |
+          version=$(awk '/^name = "wasm-bindgen"$/{getline; gsub(/"/, "", $3); print $3; exit}' Cargo.lock)
+          cargo binstall --no-confirm "wasm-bindgen-cli@$version" || cargo install --locked wasm-bindgen-cli --version "$version"
+          bash scripts/build-wasm.sh web
+      - name: Type-check, test downloads in Chrome and build the studio
+        working-directory: web
+        run: |
+          npm ci
+          npm run check
+          npm test
+          npm run build

@@ -35,6 +35,7 @@ impl<'a> ExtractorContext<'a> {
         StrokeIr {
             color,
             thickness_pt,
+            double: false,
             dash,
             dash_array_pt,
             cap,

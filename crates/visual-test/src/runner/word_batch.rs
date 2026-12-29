@@ -483,7 +483,10 @@ fn block_has_isolated_construct(block: &BlockNode) -> bool {
 
 fn inlines_have_isolated_constructs(inlines: &[InlineNode]) -> bool {
     inlines.iter().any(|inl| match inl {
-        InlineNode::Field { .. } | InlineNode::Footnote { .. } | InlineNode::Ref { .. } => true,
+        InlineNode::Bookmark(_)
+        | InlineNode::Field { .. }
+        | InlineNode::Footnote { .. }
+        | InlineNode::Ref { .. } => true,
         InlineNode::Link { target, content } => {
             matches!(target, Some(LinkTargetIr::Anchor(_)))
                 || inlines_have_isolated_constructs(content)

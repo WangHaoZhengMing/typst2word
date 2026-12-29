@@ -128,7 +128,11 @@ impl<'a> ExtractorContext<'a> {
         }
     }
 
-    pub(crate) fn extract_bibliography(&mut self, children: &[TreeNode]) -> BlockNode {
+    pub(crate) fn extract_bibliography(
+        &mut self,
+        loc: typst::introspection::Location,
+        children: &[TreeNode],
+    ) -> BlockNode {
         let (title, title_bookmark, title_align) = match self.find_bib_heading_info(children) {
             Some((t, bm, al)) => (Some(t), bm, al),
             None => (None, None, None),
@@ -187,6 +191,12 @@ impl<'a> ExtractorContext<'a> {
             self.collect_bib_entries_from_pars(children, &mut entries);
         }
 
+        // Typst links to the one-based variant of the bibliography location
+        // in rendered order. This also handles styles sorting entries by author.
+        for (index, entry) in entries.iter_mut().enumerate() {
+            let target = loc.variant(index + 1);
+            entry.bookmark = Some(format!("_typst_loc_{:x}", target.hash()));
+        }
         BlockNode::Bibliography {
             title,
             title_bookmark,

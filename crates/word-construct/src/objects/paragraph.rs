@@ -129,6 +129,8 @@ impl ParagraphConstruct {
         let (eff_line_dxa, mark_rpr_sz_half_pt) = if is_empty_spacer {
             let exact_dxa = pt_to_dxa(style.line_spacing_pt.unwrap_or(1.0)).max(20);
             (exact_dxa, Some(2))
+        } else if let Some(height) = style.exact_line_height_pt {
+            (pt_to_dxa(height), paragraph_mark_rpr_sz_half_pt(content))
         } else {
             (line_dxa, paragraph_mark_rpr_sz_half_pt(content))
         };
@@ -138,7 +140,7 @@ impl ParagraphConstruct {
             before_dxa,
             after_dxa,
             line_dxa: eff_line_dxa,
-            line_rule_exact: is_empty_spacer,
+            line_rule_exact: is_empty_spacer || style.exact_line_height_pt.is_some(),
             indentation,
             right_tab_stop_dxa,
             right_tab_leader,

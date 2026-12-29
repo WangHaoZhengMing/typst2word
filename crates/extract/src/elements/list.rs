@@ -268,7 +268,7 @@ impl<'a> ExtractorContext<'a> {
                     .parse::<u64>()
                     .ok()
                     .or(Some(counter));
-                counter += 1;
+                counter = counter.saturating_add(1);
                 EnumItemIr {
                     number: parsed_num,
                     marker_text: raw.marker_text,

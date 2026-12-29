@@ -321,7 +321,14 @@ function syncWorkspaceState(
   return hasCjk;
 }
 
-self.onmessage = async (event: MessageEvent) => {
+// Every request shares one mutable WASM workspace. Serialize requests even
+// while a previous export is waiting for fonts or a package download.
+let queue = Promise.resolve();
+self.onmessage = (event: MessageEvent) => {
+  queue = queue.then(() => handleRequest(event));
+};
+
+async function handleRequest(event: MessageEvent) {
   const msg = event.data;
   if (!msg || typeof msg.id !== 'number') return;
   const { id, action, payload } = msg;
@@ -520,4 +527,4 @@ self.onmessage = async (event: MessageEvent) => {
     const message = err instanceof Error ? err.message : String(err);
     postEvent({ id, ok: false, error: message });
   }
-};
+}

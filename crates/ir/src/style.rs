@@ -86,6 +86,9 @@ pub struct ParagraphStyleIr {
     /// Scoped `StyleChain` resolved explicit `text(top-edge: <length>)` (`pt`), when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub explicit_top_edge_pt: Option<f64>,
+    /// Fixed line box for text with explicit edges on a uniform baseline grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exact_line_height_pt: Option<f64>,
     /// Extra bottom padding (`pt`) inherited from an enclosing unstyled `#pad` / `#block(inset: ...)`.
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub pad_bottom_pt: f64,
@@ -122,6 +125,7 @@ impl Default for ParagraphStyleIr {
             resolved_par_spacing_pt: None,
             resolved_par_leading_pt: None,
             explicit_top_edge_pt: None,
+            exact_line_height_pt: None,
             pad_bottom_pt: 0.0,
             locale: None,
             dir: None,
@@ -167,6 +171,9 @@ impl ParagraphStyleIr {
 pub struct StrokeIr {
     pub color: ColorHex,
     pub thickness_pt: f64,
+    /// Two parallel border lines, each of the stated thickness.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub double: bool,
     pub dash: DashPatternIr,
     /// Optional raw Typst dash/gap lengths in `pt` (e.g. `[5.0, 3.0]` for `dash: (5pt, 3pt)`),
     /// enabling exact OOXML `<a:custDash>` serialization in DrawingML.
@@ -183,6 +190,7 @@ impl Default for StrokeIr {
         Self {
             color: "000000".to_string(),
             thickness_pt: 1.0,
+            double: false,
             dash: DashPatternIr::Solid,
             dash_array_pt: Vec::new(),
             cap: LineCapIr::Butt,

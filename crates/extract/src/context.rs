@@ -101,6 +101,7 @@ pub(crate) struct AnchorState {
     pub(crate) footnote_top_y_by_page: HashMap<usize, f64>,
     /// Counter for assigning sequential 1-based Word footnote IDs.
     pub(crate) next_footnote_id: usize,
+    pub(crate) footnote_ids: HashMap<Location, usize>,
     /// Counter for assigning sequential 1-based numbered block equation numbers.
     pub(crate) next_equation_number: usize,
     /// Set of locations already emitted as unsupported so we don't duplicate badges.
@@ -109,6 +110,8 @@ pub(crate) struct AnchorState {
     pub(crate) pending_list_marker: Option<String>,
     /// Open `FrameItem::Group` that split across a page/column boundary with unclosed tags.
     pub(crate) pending_split_group: Option<frame_tree::PendingSplitGroup>,
+    /// Paragraph tags still open when a hard layout group ended.
+    pub(crate) split_paragraphs: HashMap<Location, typst::foundations::Content>,
     /// Recursion depth inside `FrameItem::Group` frames during `build_frame_tree`.
     pub(crate) group_tree_depth: usize,
     /// Active `(tracking_pt, baseline_shift_pt)` from `__typst2word_scope` during `frame_tree` build.
@@ -125,10 +128,12 @@ impl Default for AnchorState {
             footnote_raw_groups: HashMap::new(),
             footnote_top_y_by_page: HashMap::new(),
             next_footnote_id: 1,
+            footnote_ids: HashMap::new(),
             next_equation_number: 1,
             seen_unsupported_locs: HashSet::new(),
             pending_list_marker: None,
             pending_split_group: None,
+            split_paragraphs: HashMap::new(),
             group_tree_depth: 0,
             active_text_style: (None, None),
         }

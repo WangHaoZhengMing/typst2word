@@ -25,6 +25,15 @@ impl<'a> DocxWriter<'a> {
     ) {
         let construct = TableConstruct::solve(table);
         let table_kind = construct.kind;
+        if table_kind == TableKindIr::StyledContainer {
+            self.fallbacks.framed = true;
+        }
+        if table_kind == TableKindIr::SemanticTable
+            && table.id.is_set()
+            && !self.fallbacks.tables.insert(table.id)
+        {
+            self.fallbacks.split_table = true;
+        }
 
         // OOXML invariant: two consecutive `<w:tbl>` elements without an intervening `<w:p>`
         // are merged by Word into a single table (crushing a wider grid/table into the previous
@@ -428,7 +437,11 @@ impl<'a> DocxWriter<'a> {
     pub(crate) fn render_tc_border(side: &str, stroke: Option<&StrokeIr>, out: &mut String) {
         if let Some(s) = stroke {
             let sz = ((s.thickness_pt * 8.0).round() as u32).clamp(2, 96);
-            let val = Self::dash_to_w_border_val(&s.dash);
+            let val = if s.double {
+                "double"
+            } else {
+                Self::dash_to_w_border_val(&s.dash)
+            };
             let _ = write!(
                 out,
                 r#"<w:{side} w:val="{val}" w:sz="{sz}" w:space="0" w:color="{}"/>"#,

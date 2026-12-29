@@ -160,7 +160,6 @@ impl<'a> ExtractorContext<'a> {
             };
 
             // 3. Extract rows and cells.
-            let raw_header_rows = grid_view.header_row_count();
             let footer_range = grid_view.footer_row_range();
             let kept_len = kept_rows.len();
             let mut rows = Vec::with_capacity(kept_len);
@@ -175,9 +174,10 @@ impl<'a> ExtractorContext<'a> {
                 is_semantic_table,
             };
             for (new_y, &y) in kept_rows.iter().enumerate() {
-                let is_header = y < raw_header_rows;
+                let header = grid_view.header_at(y);
+                let is_header = header == Some(true);
                 let is_footer = footer_range.as_ref().is_some_and(|r| r.contains(&y));
-                let mut row_cells = ctx.extract_table_row_cells(&row_ctx, y, is_header);
+                let mut row_cells = ctx.extract_table_row_cells(&row_ctx, y, header.is_some());
                 for cell in &mut row_cells {
                     cell.y = new_y;
                     cell.rowspan = cell.rowspan.min(kept_len - new_y).max(1);
@@ -242,7 +242,7 @@ impl<'a> ExtractorContext<'a> {
                 total_table_w,
             });
 
-            Some(TableIr {
+            let table = TableIr {
                 id: table_id,
                 kind,
                 cols: dims.cols,
@@ -253,8 +253,84 @@ impl<'a> ExtractorContext<'a> {
                 align,
                 left_indent_pt: eff_left_indent_pt,
                 summary,
-            })
+            };
+            if is_semantic_table
+                && let Some(repetition) =
+                    ctx.table_repetition(&table, &grid_view, &kept_orig_ys, &cell_nodes_map)
+            {
+                ctx.layout
+                    .reference_layout
+                    .entry(table_id)
+                    .or_default()
+                    .table_repetition = Some(Box::new(repetition));
+            }
+            Some(table)
         })
+    }
+
+    fn table_repetition(
+        &self,
+        table: &TableIr,
+        grid_view: &GridView<'_>,
+        kept_orig_ys: &[usize],
+        cell_nodes_map: &CellNodeMap,
+    ) -> Option<ir::TableRepetitionIr> {
+        let grid = grid_view.grid;
+        let (rows, header_rows, footer_rows) = (&table.rows, table.header_rows, table.footer_rows);
+        let repeat_footer = footer_rows > 0 && grid.footer.as_ref().is_some_and(|f| f.repeated);
+        let mut repetition = ir::TableRepetitionIr {
+            repeat_footer,
+            ..Default::default()
+        };
+        // Sequential header groups can become independent native Word tables.
+        // Nested levels can also require an earlier, nonadjacent header on
+        // continuation pages, so keep the actual boundaries in that case.
+        let nested_headers = grid
+            .headers
+            .windows(2)
+            .any(|pair| pair[0].level < pair[1].level && pair[0].repeated);
+        if repeat_footer || nested_headers {
+            let mut prev = None;
+            let mut span_end = 0;
+            for (idx, &y) in kept_orig_ys
+                .iter()
+                .enumerate()
+                .take(rows.len() - footer_rows)
+            {
+                let page = rows[idx]
+                    .cells
+                    .iter()
+                    .filter_map(|c| {
+                        let entry = cell_nodes_map.get(&(c.x, y))?;
+                        self.compiled.introspector().page(entry.loc)
+                    })
+                    .min();
+                if let Some(page) = page {
+                    if prev.is_some_and(|p| p < page) && idx >= span_end && idx >= header_rows {
+                        repetition.page_starts.push(idx);
+                    }
+                    prev = Some(page);
+                }
+                for c in &rows[idx].cells {
+                    span_end = span_end.max(idx + c.rowspan);
+                }
+            }
+        }
+        let changing_headers = (grid.headers.len() > 1 && header_rows > 0)
+            || rows.iter().skip(header_rows).any(|r| r.is_header);
+        if repetition.page_starts.is_empty() && !changing_headers {
+            return None;
+        }
+        for header in &grid.headers {
+            let start = kept_orig_ys.partition_point(|y| y * grid_view.factor < header.range.start);
+            if kept_orig_ys
+                .get(start)
+                .is_some_and(|y| y * grid_view.factor < header.range.end)
+            {
+                repetition.header_levels.push((start, header.level.get()));
+            }
+        }
+        Some(repetition)
     }
 
     fn compute_table_available_width_pt(

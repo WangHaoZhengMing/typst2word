@@ -18,6 +18,27 @@ Verify WebAssembly target compilation (`wasm32-unknown-unknown`):
 cargo check -p typst2word-wasm --target wasm32-unknown-unknown
 ```
 
+### Pull request checks
+
+[Conversion regressions](../.github/workflows/ci.yml) runs on pull requests and pushes to `main` and `master`. The macOS job tests the CLI, host library, WASM API and fixture catalog. The catalog checks text order through paragraphs, tables and lists, and validates field nesting, bookmark targets, footnotes and numbering. These checks run without launching Word.
+
+```bash
+cargo test --workspace --exclude visual-test --locked --features typst2word/host --no-fail-fast
+cargo check --locked -p typst2word --lib --no-default-features --features host
+cargo test --locked -p visual-test --no-default-features --lib
+```
+
+The Web job builds the WASM bindings and tests the downloaded DOCX, edits during conversion, failed recompilation and worker recovery in headless Chrome. Local runs require Google Chrome, Node.js 24, the `wasm32-unknown-unknown` Rust target and a `wasm-bindgen-cli` version matching `Cargo.lock`.
+
+```bash
+bash scripts/build-wasm.sh web
+cd web
+npm ci
+npm run check
+npm test
+npm run build
+```
+
 ---
 
 ## 2. Visual Parity Harness (`crates/visual-test`)

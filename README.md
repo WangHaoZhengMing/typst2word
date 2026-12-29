@@ -71,9 +71,13 @@ typst2word draft.typ draft.docx --no-embed-fonts
 # Pass key-value pairs into Typst's sys.inputs (repeatable)
 typst2word paper.typ paper.docx --input blind_review=true --input version=2.1
 
-# Export the pure semantic + reference-layout IR as JSON for inspection
+# Save the IR and the Word export report as JSON
 typst2word report.typ report.docx --dump-ir debug_ir.json
 ```
+
+The CLI lists **Source tables** and **Word Tables** separately. A framed Typst block can produce a Word table even when the source has no `table` elements. The [export report](./docs/ir-specification.md#word-export-report) also flags known approximations, unsupported features and structural issues. A clean report still leaves visual layout to review.
+
+For a standard `#outline()`, Word initially displays the entries and page numbers that Typst produced. After editing headings in Word, select the table of contents and choose **Update Table → Update entire table**. The field respects the requested depth up to Word's nine heading levels. Figure lists and filtered outlines retain their original entries and page references. The report flags these lists because updating fields cannot collect new entries for them.
 
 After conversion, `typst2word` prints a structural summary (pages, headings, paragraphs, lists, tables, OMML equations, DrawingML shapes, CeTZ canvases, footnotes, links, etc.), an embedded-font summary (`ℹ️`), and any font fallback warnings (`⚠️`). `typst2word` preserves original font family names verbatim and does not filter font embedding by `fsType` or OS vendor—users are responsible for complying with font license terms (e.g., Apple system fonts are licensed for macOS/Apple platforms only; see [Fonts & OOXML Embedding](./docs/fonts-and-embedding.md)).
 

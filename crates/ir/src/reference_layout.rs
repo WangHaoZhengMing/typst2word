@@ -332,6 +332,17 @@ pub struct InlineBoxLineContextIr {
     pub next_line: Option<AdjacentTextLineIr>,
 }
 
+/// Header groups and page boundaries for tables with changing headers or
+/// repeated footers. All indices refer to the retained, non-gutter rows.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct TableRepetitionIr {
+    /// First row and Typst level for each header, including nonrepeating ones
+    /// which end the preceding group at the same level.
+    pub header_levels: Vec<(usize, u32)>,
+    pub page_starts: Vec<usize>,
+    pub repeat_footer: bool,
+}
+
 /// Complete reference layout entry for a semantic [`crate::NodeId`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NodeReferenceLayout {
@@ -341,6 +352,9 @@ pub struct NodeReferenceLayout {
     /// Aggregated vertical span in Typst's reference layout.
     #[serde(default)]
     pub span: BlockLayoutSpanIr,
+    /// Ordinary tables, including one native repeating prefix, need no special handling.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub table_repetition: Option<Box<TableRepetitionIr>>,
     /// Optional sibling block vertical flow measurements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<FlowReferenceIr>,

@@ -32,6 +32,15 @@ impl<'a> ExtractorContext<'a> {
             let mut ref_inlines = Vec::new();
             self.extract_inlines_from_nodes(children, &mut ref_inlines, state, last_y, last_x_end);
             let clean_inlines = Self::unwrap_link_inlines(ref_inlines);
+            // An @citation resolves to a CiteGroup, not a label named after
+            // the citation key. Preserve the links Typst emitted for that group.
+            if clean_inlines
+                .iter()
+                .any(|n| matches!(n, InlineNode::Citation { .. }))
+            {
+                out.extend(clean_inlines);
+                return true;
+            }
             out.push(InlineNode::Ref {
                 target: anchor,
                 content: clean_inlines,
@@ -49,10 +58,9 @@ impl<'a> ExtractorContext<'a> {
                 .collect();
             let mut cite_inlines = Vec::new();
             self.extract_inlines_from_nodes(children, &mut cite_inlines, state, last_y, last_x_end);
-            let clean_inlines = Self::unwrap_link_inlines(cite_inlines);
             out.push(InlineNode::Citation {
                 keys,
-                content: clean_inlines,
+                content: cite_inlines,
             });
             return true;
         }

@@ -118,6 +118,19 @@ impl<'a> ExtractorContext<'a> {
                     TreeNode::Shape { shape, span, .. } => {
                         if shape.fill.is_some() || shape.stroke.is_some() {
                             if !is_cetz_span(*span) {
+                                // A non-uniform block border is drawn as thin filled
+                                // paths, one per edge. Nested frames alone can exceed
+                                // the diagram threshold, particularly on short pages.
+                                if shape.stroke.is_none()
+                                    && matches!(shape.geometry, Geometry::Curve(_))
+                                {
+                                    let size = shape.geometry.bbox(None).size();
+                                    if size.x.min(size.y).to_pt() <= 2.0
+                                        && size.x.max(size.y).to_pt() > 12.0
+                                    {
+                                        continue;
+                                    }
+                                }
                                 if in_table {
                                     // Native `#table(...)` cell rules and fills are table typography,
                                     // never standalone 2D vector diagram primitives.

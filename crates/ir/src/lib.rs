@@ -38,7 +38,10 @@ pub use anchor::AnchorLineIr;
 pub use bibliography::BibEntryIr;
 pub use cetz::{CetzCanvasIr, CetzLabelDrawableIr, CetzPathDrawableIr};
 pub use container::{ContainerIr, ContainerStyleIr};
-pub use document::{ConversionReport, MetadataIr, PageNumberFormatIr, PageSetupIr, SectionStartIr};
+pub use document::{
+    ConversionQuality, ConversionReport, MetadataIr, PageNumberFormatIr, PageSetupIr,
+    SectionStartIr, WordOutputReport,
+};
 pub use equation::{EquationIr, MathFracStyleIr, MathNodeIr, MathRunIr, MathStyleIr, MathScriptIr};
 pub use font_embed::{EmbeddedFontFaceIr, EmbeddedFontSlot, FontEmbedMode};
 pub use image::{ImageFormatIr, ImageIr};
@@ -56,7 +59,7 @@ pub use pdf::{BlockPdfSpanIr, EquationPdfMetricsIr, FlowMeasureIr, NextBlockMeas
 pub use reference_layout::{
     AdjacentTextLineIr, BlockLayoutSpanIr, EquationLayoutMetricsIr, FlowReferenceIr,
     InlineBoxLineContextIr, LayoutFragmentIr, NextBlockKindIr, NextBlockLayoutMeasureIr,
-    NodeReferenceLayout, ParagraphLineMetricsIr,
+    NodeReferenceLayout, ParagraphLineMetricsIr, TableRepetitionIr,
 };
 pub use shape::{CurveSegmentIr, ShapeIr, ShapeKindIr};
 pub use style::{
@@ -356,6 +359,10 @@ pub enum BlockNode {
     ImageBlock(ImageIr),
     /// Table of contents (`#outline(...)`).
     Outline {
+        /// Maximum level of an unfiltered heading outline. Other selectors
+        /// cannot be regenerated from Word heading styles.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        heading_depth: Option<usize>,
         title: Option<Vec<InlineNode>>,
         entries: Vec<OutlineEntryIr>,
     },
@@ -459,6 +466,10 @@ pub enum FieldKindIr {
     NumPages,
     SectionPages,
     PageRef { bookmark: String },
+    /// Another reference to a footnote declaration, without another footnote body.
+    NoteRef {
+        id: usize,
+    },
     /// Word `STYLEREF` field referencing an outline heading level (`"1"`..`"9"`) or style name.
     StyleRef { target: String },
 }
@@ -471,6 +482,8 @@ pub enum InlineNode {
         format: Option<String>,
         content: Vec<InlineNode>,
     },
+    /// Zero-width destination inside an inline sequence.
+    Bookmark(String),
     /// Styled text run.
     Text(TextRunIr),
     /// Inline math equation (`$...$`).
@@ -499,6 +512,8 @@ pub enum InlineNode {
     /// Footnote reference + content (`#footnote[...]`).
     Footnote {
         id: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        referenced: bool,
         number_text: String,
         content: Vec<BlockNode>,
     },

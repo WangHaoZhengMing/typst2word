@@ -178,7 +178,7 @@ pub fn solve_list_sequence_construct<'a>(
                         "•" => ListMarkerConstruct::NumberedLevel(0),
                         "‣" => ListMarkerConstruct::NumberedLevel(1),
                         "–" => ListMarkerConstruct::NumberedLevel(2),
-                        _ => ListMarkerConstruct::NumberedLevel(ilvl),
+                        custom => ListMarkerConstruct::CustomPrefix(custom),
                     };
                     ListItemConstruct {
                         num_id: 1,
@@ -231,7 +231,10 @@ pub fn solve_list_sequence_construct<'a>(
                     } else {
                         0
                     };
-                    let is_std_decimal = is_standard_decimal_marker(&item.marker_text);
+                    let is_std_decimal = is_standard_decimal_marker(&item.marker_text)
+                        && item
+                            .number
+                            .is_some_and(|n| item.marker_text.trim() == format!("{n}."));
                     let marker = if is_std_decimal {
                         ListMarkerConstruct::NumberedLevel(ilvl)
                     } else {

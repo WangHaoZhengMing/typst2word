@@ -23,6 +23,21 @@ pub struct DocumentIr {
 }
 ```
 
+### Word export report
+
+Extraction and preview return source counts in `report`. After DOCX export, the CLI JSON dump, library conversion results and Web export also include `report.output`. This optional object describes the emitted Word parts.
+
+| Field | Meaning |
+| --- | --- |
+| `tables_count` | Word tables, including nested tables, frames and tables split during conversion. The source count remains in `report.tables_count`. |
+| `footnotes_count` | Distinct footnote bodies, excluding separators. |
+| `dynamic_tocs_count` | Word `TOC` fields. |
+| `quality` | Most serious finding, in increasing order of severity from `complete` through `approximate`, `degraded`, `unsupported` and `loss`. |
+| `notes` | Layout approximations and features that lose editing behavior. See also `report.font_fallback_warnings` and `report.unsupported_elements`. |
+| `structural_errors` | Detected problems with XML, fields, bookmarks, internal links, footnotes or list numbering. |
+
+`complete` means the checks found no known issue. Rendering and pagination still depend on the editor and installed fonts.
+
 ### Page & Section Geometry (`PageSetupIr`)
 
 Each section carries `width_pt`, `height_pt`, per-side margins (`margin_top_pt`, `margin_bottom_pt`, `margin_left_pt`, `margin_right_pt`), `header_margin_pt`, `footer_margin_pt`, `mirror_margins` (two-sided inside/outside binding), `columns`, optional page background `fill`, vertical alignment (`v_align`), default/first-page/even-page headers and footers (`different_first_page`, `different_odd_even`), and page numbering (`page_number_format`, `page_number_start`).
@@ -48,7 +63,7 @@ Each section carries `width_pt`, `height_pt`, per-side margins (`margin_top_pt`,
 | `ShapeBlock` | `ShapeIr` | Block-level geometric primitive (`Rect`, `Ellipse`, `Line`, `Polygon`, `CustomPath`). |
 | `CetzCanvas` | `CetzCanvasIr` | CeTZ vector canvas with paths, arrowheads, fills, and text/math labels. |
 | `ImageBlock` | `ImageIr` | Block-level raster or vector image (`Png`, `Jpeg`, `Gif`, `Svg`). |
-| `Outline` | `title`, `entries: Vec<OutlineEntryIr>` | Table of contents (`#outline()`). |
+| `Outline` | `title`, `entries: Vec<OutlineEntryIr>`, `heading_depth: Option<usize>` | The writer wraps the entries of a heading outline in a Word `TOC` field. An absent depth keeps the supplied entries for custom selectors and older IR. |
 | `Bibliography` | `title`, `entries: Vec<BibEntryIr>` | Rendered bibliography entries (`#bibliography(...)`). |
 | `HorizontalRule` | `id`, `length_pt`, `stroke`, `align`, `left_indent_pt` | Horizontal divider (`#line(length: ...)`), participating in `flow_spacing` via `id`. |
 | `Columns` | `id`, `count`, `gutter_pt`, `body` | Scoped multi-column flow (`#columns(N)[...]`). |

@@ -4,6 +4,13 @@ use crate::writer::DocxWriter;
 
 impl<'a> DocxWriter<'a> {
     pub(crate) fn render_styles_xml(&self) -> String {
+        let deep_headings = self.deep_heading_styles.iter().map(|level| format!(
+            r#"<w:style w:type="paragraph" w:styleId="Heading{level}"><w:name w:val="heading {level}"/><w:basedOn w:val="Heading6"/><w:next w:val="Normal"/><w:pPr><w:outlineLvl w:val="{}"/></w:pPr></w:style>"#,
+            level - 1
+        )).collect::<String>();
+        let unlisted = self.unlisted_styles.iter().map(|level| format!(
+            r#"<w:style w:type="paragraph" w:styleId="UnlistedHeading{level}"><w:name w:val="Unlisted Heading {level}"/><w:basedOn w:val="Heading{level}"/><w:next w:val="Normal"/><w:pPr><w:outlineLvl w:val="9"/></w:pPr></w:style>"#
+        )).collect::<String>();
         let has_cjk = self.doc.has_cjk;
         let lang_xml = if has_cjk {
             "\n        <w:lang w:val=\"en-US\" w:eastAsia=\"zh-CN\" w:bidi=\"ar-SA\"/>"
@@ -117,7 +124,7 @@ impl<'a> DocxWriter<'a> {
     <w:name w:val="footnote reference"/>
     <w:rPr><w:vertAlign w:val="superscript"/></w:rPr>
   </w:style>
-</w:styles>"#
+{deep_headings}{unlisted}</w:styles>"#
         )
     }
 }

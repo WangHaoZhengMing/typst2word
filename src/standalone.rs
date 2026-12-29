@@ -2,8 +2,8 @@ use std::path::Path;
 
 use compiler::{TypstWorld, compile_world};
 #[cfg(not(target_arch = "wasm32"))]
-use docx_writer::write_docx_to_path;
-use docx_writer::{DocxWriteOptions, write_docx_to_bytes_with_options};
+use docx_writer::save_docx;
+use docx_writer::{DocxWriteOptions, write_docx_with_report};
 use extract::{extract_document_ir, extract_document_ir_with_embed_mode};
 use ir::{DocumentIr, FontEmbedMode};
 use word_construct::build_word_document;
@@ -80,6 +80,41 @@ pub fn convert_typst_file_to_docx_with_inputs<K: AsRef<str>, V: AsRef<str>>(
     )
 }
 
+/// Reject aliases, including hard links, before opening any output file.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn check_distinct_paths(a: &Path, b: &Path) -> Result<(), String> {
+    fn resolved(path: &Path) -> std::io::Result<std::path::PathBuf> {
+        let abs = std::path::absolute(path)?;
+        let mut full = std::path::PathBuf::new();
+        for part in abs.components() {
+            if part == std::path::Component::ParentDir {
+                full.pop();
+            } else {
+                full.push(part);
+                match full.canonicalize() {
+                    Ok(real) => full = real,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
+                }
+            }
+        }
+        Ok(full)
+    }
+    let same = if a.exists() && b.exists() {
+        same_file::is_same_file(a, b)
+    } else {
+        resolved(a).and_then(|x| resolved(b).map(|y| x == y))
+    };
+    if same.map_err(|e| format!("cannot compare paths: {e}"))? {
+        return Err(format!(
+            "paths refer to the same file: {} and {}",
+            a.display(),
+            b.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Convert a Typst `.typ` file with `sys.inputs` and explicit [`FontEmbedMode`] to a `.docx` file.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn convert_typst_file_to_docx_with_options<K: AsRef<str>, V: AsRef<str>>(
@@ -88,9 +123,11 @@ pub fn convert_typst_file_to_docx_with_options<K: AsRef<str>, V: AsRef<str>>(
     inputs: impl IntoIterator<Item = (K, V)>,
     embed_mode: FontEmbedMode,
 ) -> Result<DocumentIr, String> {
-    let ir = compile_file_to_ir_with_options(input_path, inputs, embed_mode)?;
+    check_distinct_paths(input_path, output_path)?;
+    let mut ir = compile_file_to_ir_with_options(input_path, inputs, embed_mode)?;
     let word_doc = build_word_document(&ir);
-    write_docx_to_path(&word_doc, output_path)?;
+    let bytes = write_docx_with_report(&word_doc, DocxWriteOptions::default(), &mut ir.report)?;
+    save_docx(output_path, &bytes)?;
     Ok(ir)
 }
 
@@ -108,8 +145,8 @@ pub fn convert_typst_str_to_docx_bytes_with_options(
     root_dir: Option<&Path>,
     options: DocxWriteOptions,
 ) -> Result<(Vec<u8>, DocumentIr), String> {
-    let ir = compile_str_to_ir(source, root_dir)?;
+    let mut ir = compile_str_to_ir(source, root_dir)?;
     let word_doc = build_word_document(&ir);
-    let bytes = write_docx_to_bytes_with_options(&word_doc, options)?;
+    let bytes = write_docx_with_report(&word_doc, options, &mut ir.report)?;
     Ok((bytes, ir))
 }

@@ -1,6 +1,6 @@
 //! Conversion from an editor-owned world, without system resource discovery.
 use compiler::{ExportWorld, compile_world};
-use docx_writer::{DocxWriteOptions, write_docx_to_bytes_with_options};
+use docx_writer::{DocxWriteOptions, write_docx_with_report};
 use extract::extract_document_ir_with_embed_mode;
 use ir::{ConversionReport, FontEmbedMode};
 use word_construct::build_word_document;
@@ -52,8 +52,8 @@ pub fn export_docx(
     let ir = extract_document_ir_with_embed_mode(&compiled, world, options.fonts);
     drop(compiled);
     let document = build_word_document(&ir);
-    let report = ir.report;
-    let bytes = write_docx_to_bytes_with_options(&document, options.writer)
+    let mut report = ir.report;
+    let bytes = write_docx_with_report(&document, options.writer, &mut report)
         .map_err(ExportError::Serialize)?;
     Ok(DocxOutput { bytes, report })
 }
@@ -76,6 +76,7 @@ mod tests {
         let output = export_docx(&world, &DocxOptions::default()).unwrap();
         assert_eq!(output.report.equations_count, 1);
         assert_eq!(output.report.tables_count, 1);
+        assert_eq!(output.report.output.as_ref().unwrap().tables_count, 1);
         let mut zip = zip::ZipArchive::new(Cursor::new(output.bytes)).unwrap();
         assert!(
             !zip.file_names()

@@ -5,8 +5,10 @@ pub mod construct;
 pub mod grid_solver;
 pub mod invariants;
 pub mod margins;
+mod repeat;
 pub mod semantic_solver;
 pub mod styled_box_solver;
+pub(crate) use repeat::split_repeating_tables;
 
 pub use construct::{
     RowSplitPolicy, TableCellSlotConstruct, TableConstruct, TableLayoutMode, TableRowConstruct,
@@ -113,7 +115,7 @@ fn refine_single_table(
             grid_solver::solve_layout_grid(tbl, ir, avail_content_w_pt);
         }
         TableKindIr::StyledContainer => {
-            styled_box_solver::solve_styled_container(tbl);
+            styled_box_solver::solve_styled_container(tbl, ir);
         }
     }
 

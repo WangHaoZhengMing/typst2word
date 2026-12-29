@@ -14,6 +14,7 @@ interface PendingCall {
 }
 
 export interface StudioWorkerCallbacks {
+  onFatalError?: (error: Error) => void;
   onBooted?: (data: { fonts: FontFamilyDto[]; packages: string[] }) => void;
   onStatus?: (phase: EnginePhase, message: string, progress?: number) => void;
   onFontsUpdated?: (fonts: FontFamilyDto[], autoRecompile: boolean) => void;
@@ -23,6 +24,7 @@ export interface StudioWorkerCallbacks {
 export class TypstWordWorkerClient {
   private worker: Worker;
   private nextId = 1;
+  private stopped: Error | null = null;
   private pending = new Map<number, PendingCall>();
   private callbacks: StudioWorkerCallbacks;
 
@@ -73,19 +75,35 @@ export class TypstWordWorkerClient {
       }
     };
 
-    this.worker.onerror = (err) => {
-      this.callbacks.onStatus?.('error', err.message || 'Web Worker 运行异常');
-    };
+    this.worker.onerror = (err) => this.fail(new Error(err.message || 'Web Worker 运行异常'));
+    this.worker.onmessageerror = () => this.fail(new Error('无法读取转换引擎返回的数据'));
+  }
+
+  private fail(error: Error) {
+    if (this.stopped) return;
+    this.stop(error);
+    this.callbacks.onStatus?.('error', error.message);
+    this.callbacks.onFatalError?.(error);
+  }
+
+  private stop(error: Error) {
+    this.stopped = error;
+    this.worker.onerror = this.worker.onmessageerror = this.worker.onmessage = null;
+    this.worker.terminate();
+    for (const pending of this.pending.values()) pending.reject(error);
+    this.pending.clear();
   }
 
   private call<T>(action: string, payload?: unknown, transfer?: Transferable[]): Promise<T> {
+    if (this.stopped) return Promise.reject(this.stopped);
     const id = this.nextId++;
     return new Promise<T>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      if (transfer && transfer.length > 0) {
-        this.worker.postMessage({ id, action, payload }, transfer);
-      } else {
-        this.worker.postMessage({ id, action, payload });
+      try {
+        this.worker.postMessage({ id, action, payload }, transfer ?? []);
+      } catch (error) {
+        this.pending.delete(id);
+        reject(error);
       }
     });
   }
@@ -211,10 +229,6 @@ export class TypstWordWorkerClient {
   }
 
   destroy(): void {
-    this.worker.terminate();
-    for (const [, p] of this.pending) {
-      p.reject(new Error('Worker terminated'));
-    }
-    this.pending.clear();
+    if (!this.stopped) this.stop(new Error('Worker terminated'));
   }
 }

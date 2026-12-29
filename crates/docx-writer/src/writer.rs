@@ -38,6 +38,11 @@ pub(crate) struct SectionFurnitureRels {
 }
 
 pub(crate) struct DocxWriter<'a> {
+    /// Heading styles with body outline level so TOC titles and unlisted
+    /// Typst headings are not collected on manual field updates.
+    pub(crate) unlisted_styles: std::collections::BTreeSet<usize>,
+    pub(crate) deep_heading_styles: std::collections::BTreeSet<usize>,
+    pub(crate) fallbacks: crate::audit::Fallbacks,
     pub(crate) options: crate::DocxWriteOptions,
     pub(crate) current_setup: PageSetupIr,
     pub(crate) current_blocks: Vec<BlockNode>,
@@ -68,6 +73,9 @@ pub(crate) struct DocxWriter<'a> {
 impl<'a> DocxWriter<'a> {
     pub(crate) fn new(doc: &'a WordDocument) -> Self {
         Self {
+            unlisted_styles: Default::default(),
+            deep_heading_styles: Default::default(),
+            fallbacks: Default::default(),
             options: Default::default(),
             current_setup: doc.page_setup.clone(),
             current_blocks: doc.blocks.clone(),

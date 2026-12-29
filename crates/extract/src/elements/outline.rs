@@ -10,7 +10,11 @@ use crate::frame_tree::TreeNode;
 use ir::{BlockNode, FieldKindIr, InlineNode, OutlineEntryIr, TextRunIr};
 
 impl<'a> ExtractorContext<'a> {
-    pub(crate) fn extract_outline(&mut self, children: &[TreeNode]) -> BlockNode {
+    pub(crate) fn extract_outline(
+        &mut self,
+        children: &[TreeNode],
+        heading_depth: Option<usize>,
+    ) -> BlockNode {
         let mut title = None;
         let mut entries = Vec::new();
 
@@ -29,7 +33,11 @@ impl<'a> ExtractorContext<'a> {
             self.collect_outline_entries_with_offset(child, 0.0, &mut entries);
         }
 
-        BlockNode::Outline { title, entries }
+        BlockNode::Outline {
+            title,
+            entries,
+            heading_depth,
+        }
     }
 
     pub(crate) fn collect_outline_entries(

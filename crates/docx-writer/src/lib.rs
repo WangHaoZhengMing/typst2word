@@ -17,6 +17,7 @@
 //! - `inlines`: one file per inline-level Word object
 //! - `drawingml`: shapes and CeTZ canvases as native DrawingML
 
+mod audit;
 mod blocks;
 mod drawingml;
 mod inlines;
@@ -27,34 +28,56 @@ mod writer;
 pub mod xml;
 pub(crate) mod xml_helpers;
 
-use std::fs::File;
-use std::io::Write;
-use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use std::{io::Write, path::Path};
 
-use word_construct::WordDocument;
+use word_construct::{WordDocument, model::ConversionReport};
 
 use crate::writer::DocxWriter;
 
 /// Write a solved [`WordDocument`] to a `.docx` file on disk.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn write_docx_to_path(doc: &WordDocument, output_path: &Path) -> Result<(), String> {
-    let bytes = write_docx_to_bytes(doc)?;
+    save_docx(output_path, &write_docx_to_bytes(doc)?)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn save_docx(output_path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Some(parent) = output_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create output directory: {e}"))?;
         }
     }
-    let mut file =
-        File::create(output_path).map_err(|e| format!("failed to create output file: {e}"))?;
-    file.write_all(&bytes)
-        .map_err(|e| format!("failed to write docx bytes: {e}"))?;
+    write_atomic(output_path, bytes).map_err(|e| format!("failed to write DOCX: {e}"))
+}
+
+/// Write in the destination directory so a failed conversion cannot truncate a previous export.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    if let Ok(metadata) = path.metadata() {
+        if !metadata.is_file() || metadata.permissions().readonly() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "destination is not a writable regular file",
+            ));
+        }
+        tmp.as_file().set_permissions(metadata.permissions())?;
+    }
+    tmp.write_all(bytes)?;
+    tmp.persist(path).map_err(|e| e.error)?;
     Ok(())
 }
 
 /// Serialize a solved [`WordDocument`] into an in-memory `.docx` byte vector.
 pub fn write_docx_to_bytes(doc: &WordDocument) -> Result<Vec<u8>, String> {
     let mut builder = DocxWriter::new(doc);
-    builder.build()
+    builder.build(None)
 }
 
 /// Export options for controlled comparison of page-margin calibration.
@@ -69,7 +92,19 @@ pub fn write_docx_to_bytes_with_options(
 ) -> Result<Vec<u8>, String> {
     let mut builder = DocxWriter::new(doc);
     builder.options = options;
-    builder.build()
+    builder.build(None)
+}
+
+/// Populate the output side of the report using the exact parts sent to the ZIP writer.
+pub fn write_docx_with_report(
+    doc: &WordDocument,
+    options: DocxWriteOptions,
+    report: &mut ConversionReport,
+) -> Result<Vec<u8>, String> {
+    let mut builder = DocxWriter::new(doc);
+    builder.options = options;
+    report.output = None;
+    builder.build(Some(report))
 }
 
 #[cfg(test)]

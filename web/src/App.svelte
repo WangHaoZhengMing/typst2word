@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onDestroy, onMount } from 'svelte';
+  import { onDestroy, onMount, untrack } from 'svelte';
   import JSZip from 'jszip';
   import { TypstWordWorkerClient } from './lib/worker-client';
   import { STUDIO_PRESETS } from './lib/presets';
@@ -11,6 +11,7 @@
   } from './lib/local-fonts';
   import XRayInspector from './lib/components/XRayInspector.svelte';
   import type {
+    ConversionQuality,
     ConversionReport,
     EnginePhase,
     FontEmbedMode,
@@ -39,6 +40,13 @@
   const FONT_EXTS = new Set(['ttf', 'otf', 'ttc', 'otc']);
 
   type InputMode = 'upload' | 'paste';
+  const qualityLabels: Record<ConversionQuality, string> = {
+    complete: '未检测到转换问题',
+    approximate: '近似转换',
+    degraded: '功能降级',
+    unsupported: '含不支持的元素',
+    loss: '检测到内容或结构缺失',
+  };
 
   interface ConversionResult {
     docxBytes: Uint8Array;
@@ -72,7 +80,10 @@
   let packages = $state<string[]>([]);
   let converting = $state(false);
   let errorMessage = $state<string | null>(null);
-  let result = $state<ConversionResult | null>(null);
+  let result = $state.raw<ConversionResult | null>(null);
+  let engineFailed = $state(false);
+  let pendingImports = $state(0);
+  let fontRevision = $state(0);
 
   // Local Font Access API state (Chromium)
   const localFontsSupported = isLocalFontApiSupported();
@@ -100,9 +111,35 @@
   );
   const advancedBadgeCount = $derived(Object.keys(sysInputs).length + (customFontCount > 4 ? customFontCount - 4 : 0));
 
+  // A new identity on every change, even if the user later restores the
+  // previous input. Worker responses belong to one specific revision.
+  const revision = $derived({
+    inputMode, files, mainPath, pasteFilename, pasteSource, sysInputs, embedMode,
+    localFontCatalog, fontRevision,
+  });
+
+  function resetOutput() {
+    result = null;
+    openXmlPkg = null;
+    irJson = null;
+    showXRay = false;
+    xrayError = null;
+  }
+
+  $effect(() => {
+    void revision;
+    resetOutput();
+    // Only an input change should clear a previous compile error.
+    if (untrack(() => enginePhase === 'error' && !engineFailed)) {
+      errorMessage = null;
+      enginePhase = 'ready';
+      engineMessage = '就绪';
+    }
+  });
+
   const canConvert = $derived(
     enginePhase !== 'booting' &&
-      !converting &&
+      !engineFailed && !converting && pendingImports === 0 &&
       (inputMode === 'upload' ? typFiles.length > 0 : pasteSource.trim().length > 0),
   );
 
@@ -162,6 +199,19 @@
   function deriveOutputFilename(entryPath: string): string {
     const base = (entryPath.split('/').pop() ?? 'document.typ').replace(/\.typ$/i, '');
     return `${base || 'document'}.docx`;
+  }
+
+  async function importResources(load: () => Promise<void>) {
+    pendingImports++;
+    resetOutput();
+    fontRevision++;
+    try {
+      await load();
+    } catch (err) {
+      errorMessage = err instanceof Error ? err.message : String(err);
+    } finally {
+      pendingImports--;
+    }
   }
 
   async function ingestFileList(rawList: FileList | File[]) {
@@ -247,9 +297,6 @@
         mainPath = preferred.path;
       }
     }
-    result = null;
-    openXmlPkg = null;
-    irJson = null;
   }
 
   function removeFile(path: string) {
@@ -258,25 +305,18 @@
       const remainingTyp = files.find((f) => f.path.toLowerCase().endsWith('.typ'));
       mainPath = remainingTyp?.path ?? '';
     }
-    result = null;
   }
 
   function clearFiles() {
     files = [];
     mainPath = '';
-    result = null;
     errorMessage = null;
-    openXmlPkg = null;
-    irJson = null;
   }
 
   function loadShowcasePreset() {
     const preset = STUDIO_PRESETS[0];
     if (!preset) return;
     errorMessage = null;
-    result = null;
-    openXmlPkg = null;
-    irJson = null;
     if (inputMode === 'paste') {
       pasteFilename = preset.mainPath;
       pasteSource = preset.files[preset.mainPath] ?? '';
@@ -325,10 +365,11 @@
 
   async function handleConvert() {
     if (!client || !canConvert) return;
+    const version = revision;
+    const engine = client;
     converting = true;
+    resetOutput();
     errorMessage = null;
-    openXmlPkg = null;
-    irJson = null;
 
     try {
       const ws = buildActiveWorkspace();
@@ -344,11 +385,13 @@
         );
         if (matched.entries.length > 0) {
           engineMessage = `正在载入本机字体 (${matched.matchedFamilies.slice(0, 3).join(', ')})…`;
-          const fontRes = await client.addFonts(matched.entries);
+          const fontRes = await engine.addFonts(matched.entries);
           fonts = fontRes.fonts;
         }
       }
-      const out = await client.exportDocx(ws, embedMode);
+      if (version !== revision || engine !== client) return;
+      const out = await engine.exportDocx(ws, version.embedMode);
+      if (version !== revision || engine !== client) return;
       if (out.fonts.length > 0) fonts = out.fonts;
       if (out.packages.length > 0) packages = out.packages;
       result = {
@@ -356,15 +399,20 @@
         filename: deriveOutputFilename(ws.mainPath),
         report: out.report,
         elapsedMs: out.elapsedMs,
-        embedMode,
+        embedMode: version.embedMode,
       };
       enginePhase = 'ready';
       engineMessage = '就绪';
     } catch (err) {
+      if (version !== revision || engine !== client || engineFailed) return;
       errorMessage = err instanceof Error ? err.message : String(err);
       enginePhase = 'error';
       engineMessage = '转换失败';
     } finally {
+      if (version !== revision && engine === client && !engineFailed) {
+        enginePhase = 'ready';
+        engineMessage = '就绪';
+      }
       converting = false;
     }
   }
@@ -392,13 +440,15 @@
 
   async function refreshXRay() {
     if (!client) return;
+    const version = revision;
     xrayLoading = true;
     xrayError = null;
     try {
       const ws = buildActiveWorkspace();
-      openXmlPkg = await client.inspectOpenXml(ws, embedMode);
+      const pkg = await client.inspectOpenXml(ws, embedMode);
+      if (version === revision) openXmlPkg = pkg;
     } catch (err) {
-      xrayError = err instanceof Error ? err.message : String(err);
+      if (version === revision) xrayError = err instanceof Error ? err.message : String(err);
     } finally {
       xrayLoading = false;
     }
@@ -406,14 +456,15 @@
 
   async function loadIrJson() {
     if (!client) return;
+    const version = revision;
     xrayLoading = true;
     xrayError = null;
     try {
       const ws = buildActiveWorkspace();
       const res = await client.inspectIr(ws);
-      irJson = res.irJson;
+      if (version === revision) irJson = res.irJson;
     } catch (err) {
-      xrayError = err instanceof Error ? err.message : String(err);
+      if (version === revision) xrayError = err instanceof Error ? err.message : String(err);
     } finally {
       xrayLoading = false;
     }
@@ -432,7 +483,8 @@
   function onFileInputChange(e: Event) {
     const input = e.currentTarget as HTMLInputElement;
     if (input.files && input.files.length > 0) {
-      void ingestFileList(input.files);
+      const files = Array.from(input.files);
+      void importResources(() => ingestFileList(files));
       input.value = '';
     }
   }
@@ -470,20 +522,22 @@
     e.preventDefault();
     dragDepth = 0;
     if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
-      void ingestFileList(e.dataTransfer.files);
+      const files = Array.from(e.dataTransfer.files);
+      void importResources(() => ingestFileList(files));
     }
   }
 
   function buildMetricChips(report: ConversionReport): Array<{ label: string; value: number }> {
     const items: Array<{ label: string; value: number }> = [
-      { label: '页', value: report.pages_count },
+      { label: '源文档页数', value: report.pages_count },
       { label: '标题', value: report.headings_count },
       { label: 'OMML 公式', value: report.equations_count },
-      { label: '表格', value: report.tables_count },
+      { label: 'Word 表格', value: report.output?.tables_count ?? report.tables_count },
+      { label: '动态目录', value: report.output?.dynamic_tocs_count ?? 0 },
       { label: '矢量图', value: report.shapes_count + report.cetz_canvases_count },
       { label: '代码块', value: report.code_blocks_count },
       { label: '图片', value: report.images_count },
-      { label: '脚注', value: report.footnotes_count },
+      { label: '脚注', value: report.output?.footnotes_count ?? report.footnotes_count },
     ];
     return items.filter((item) => item.value > 0);
   }
@@ -500,35 +554,59 @@
       // ignore
     }
 
-    client = new TypstWordWorkerClient({
-      onBooted: ({ fonts: f, packages: p }) => {
-        fonts = f;
-        packages = p;
-        enginePhase = 'ready';
-        engineMessage = '就绪';
-        bootProgress = 100;
-      },
-      onStatus: (phase, message, progress) => {
-        enginePhase = phase;
-        engineMessage = message;
-        if (phase === 'booting' && typeof progress === 'number') {
-          bootProgress = progress;
-        }
-      },
-      onFontsUpdated: (f) => {
-        fonts = f;
-      },
-      onPackagesUpdated: (p) => {
-        packages = p;
-      },
-    });
-
-    void client.boot().catch((err) => {
-      enginePhase = 'error';
-      engineMessage = '引擎启动失败';
-      errorMessage = err instanceof Error ? err.message : String(err);
-    });
+    startEngine();
   });
+
+  function engineFailure(error: Error) {
+    engineFailed = true;
+    enginePhase = 'error';
+    engineMessage = '转换引擎已停止';
+    resetOutput();
+    errorMessage = error.message;
+  }
+
+  function startEngine() {
+    client?.destroy();
+    loadedLocalFaceKeys.clear();
+    fonts = [];
+    packages = [];
+    engineFailed = false;
+    errorMessage = null;
+    enginePhase = 'booting';
+    engineMessage = '正在加载引擎…';
+    bootProgress = null;
+    try {
+      client = new TypstWordWorkerClient({
+        onFatalError: engineFailure,
+        onBooted: ({ fonts: f, packages: p }) => {
+          fonts = f;
+          packages = p;
+          enginePhase = 'ready';
+          engineMessage = '就绪';
+          bootProgress = 100;
+        },
+        onStatus: (phase, message, progress) => {
+          enginePhase = phase;
+          engineMessage = message;
+          if (phase === 'booting' && typeof progress === 'number') {
+            bootProgress = progress;
+          }
+        },
+        onFontsUpdated: (f) => {
+          fonts = f;
+        },
+        onPackagesUpdated: (p) => {
+          packages = p;
+        },
+      });
+      const engine = client;
+      void engine.boot().catch((err) => {
+        if (client === engine) engineFailure(err);
+      });
+    } catch (err) {
+      engineFailure(err instanceof Error ? err : new Error(String(err)));
+    }
+  }
 
   onDestroy(() => {
     client?.destroy();
@@ -556,7 +634,7 @@
   type="file"
   multiple
   accept=".ttf,.otf,.ttc,.otc"
-  onchange={onFontInputChange}
+  onchange={(e) => importResources(() => onFontInputChange(e))}
   hidden
 />
 
@@ -731,7 +809,6 @@
                           class="entry-switch"
                           onclick={() => {
                             mainPath = file.path;
-                            result = null;
                           }}
                         >
                           设为入口
@@ -886,7 +963,7 @@
                 上传 .ttf / .otf / .ttc
               </button>
               {#if !hasCloudCjk}
-                <button type="button" class="secondary-btn" onclick={handleLoadCloudCjk}>
+                <button type="button" class="secondary-btn" onclick={() => importResources(handleLoadCloudCjk)}>
                   加载思源宋体
                 </button>
               {/if}
@@ -966,16 +1043,22 @@
       </div>
     </section>
 
-    {#if errorMessage}
+    {#if errorMessage || engineFailed}
       <section class="alert alert-danger" role="alert">
-        <div class="alert-title">转换失败</div>
-        <pre class="alert-pre">{errorMessage}</pre>
+        <div class="alert-title">{engineFailed ? '转换引擎已停止' : '转换失败'}</div>
+        <pre class="alert-pre">{errorMessage ?? '请重新启动引擎。'}</pre>
+        {#if engineFailed}
+          <p>输入内容已保留。重启后请重新加载手动上传的字体。</p>
+          <button type="button" class="secondary-btn" onclick={startEngine}>重启引擎</button>
+        {/if}
       </section>
     {/if}
 
     {#if result}
       {@const chips = buildMetricChips(result.report)}
       {@const warnings = [
+        ...(result.report.output?.structural_errors ?? []),
+        ...(result.report.output?.notes ?? []),
         ...(result.report.compiler_warnings ?? []),
         ...(result.report.font_fallback_warnings ?? []),
       ]}
@@ -993,6 +1076,9 @@
               <div class="result-name">{result.filename}</div>
               <div class="result-sub">
                 {formatBytes(result.docxBytes.byteLength)} · {result.elapsedMs} ms
+                {#if result.report.output}
+                  · {qualityLabels[result.report.output.quality]}
+                {/if}
               </div>
             </div>
           </div>

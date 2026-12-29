@@ -80,6 +80,7 @@ impl<'a> ExtractorContext<'a> {
                     if ctx.compiled.semantics.get(*loc).is_some() {
                         ctx.scope.active_scope_loc = Some(*loc);
                     }
+                    let start = blocks.len();
                     ctx.extract_element_block(
                         elem,
                         *loc,
@@ -89,6 +90,20 @@ impl<'a> ExtractorContext<'a> {
                         list_level,
                         inherited_align,
                     );
+                    if elem.label().is_some()
+                        && (elem.is::<TableElem>()
+                            || elem.is::<GridElem>()
+                            || elem.is::<typst::layout::BlockElem>())
+                        && let Some(name) = ctx.anchors.bookmarks.get(loc)
+                    {
+                        // Anchor to the first real paragraph, including the first table cell.
+                        // A standalone carrier paragraph would change layout.
+                        for block in &mut blocks[start..] {
+                            if place_bookmark(block, name) {
+                                break;
+                            }
+                        }
+                    }
                 });
             }
             TreeNode::Text { .. } | TreeNode::Link { .. } => {}
@@ -278,8 +293,12 @@ impl<'a> ExtractorContext<'a> {
         }
 
         // 15. Outline (`OutlineElem`, orphaned `OutlineEntry`) & Bibliography (`BibliographyElem`).
-        if elem.is::<OutlineElem>() {
-            let outline_block = self.extract_outline(children);
+        if let Some(outline) = elem.to_packed::<OutlineElem>() {
+            use typst::foundations::NativeElement as _;
+            let chain = self.scoped_style_chain(Some(loc));
+            let depth = (outline.target.get_cloned(chain).0 == HeadingElem::ELEM.select())
+                .then(|| outline.depth.get(chain).map_or(9, |d| d.get()));
+            let outline_block = self.extract_outline(children, depth);
             blocks.push(outline_block);
             return;
         }
@@ -301,6 +320,7 @@ impl<'a> ExtractorContext<'a> {
                     prev_entries.extend(entries);
                 } else {
                     blocks.push(BlockNode::Outline {
+                        heading_depth: None,
                         title: None,
                         entries,
                     });
@@ -309,7 +329,7 @@ impl<'a> ExtractorContext<'a> {
             return;
         }
         if elem.is::<BibliographyElem>() {
-            let bib_block = self.extract_bibliography(children);
+            let bib_block = self.extract_bibliography(loc, children);
             blocks.push(bib_block);
             return;
         }
@@ -372,6 +392,23 @@ impl<'a> ExtractorContext<'a> {
             list_level,
             inherited_align,
         ));
+    }
+}
+
+fn place_bookmark(block: &mut BlockNode, name: &str) -> bool {
+    match block {
+        BlockNode::Paragraph { content, .. } | BlockNode::Heading { content, .. } => {
+            content.insert(0, ir::InlineNode::Bookmark(name.to_string()));
+            true
+        }
+        BlockNode::Container(c) => c.body.iter_mut().any(|b| place_bookmark(b, name)),
+        BlockNode::Table(t) => t
+            .rows
+            .iter_mut()
+            .flat_map(|r| &mut r.cells)
+            .flat_map(|c| &mut c.blocks)
+            .any(|b| place_bookmark(b, name)),
+        _ => false,
     }
 }
 

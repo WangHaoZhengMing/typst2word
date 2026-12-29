@@ -20,7 +20,7 @@ use crate::{
 pub fn normalize_document_ir(doc: &mut DocumentIr) {
     visit_document_inline_lists_mut(doc, &mut coalesce_adjacent_text_runs);
     visit_document_inline_lists_mut(doc, &mut resolve_weak_horizontal_spaces);
-    collapse_hidden_empty_headings(doc);
+    resolve_referenced_anchors(doc);
     merge_split_containers(doc);
     clean_redundant_pagebreaks(&mut doc.blocks);
     for section in &mut doc.sections {
@@ -155,6 +155,9 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
     fn collect_defs_in_inlines(inlines: &[InlineNode], table: &mut AnchorTable) {
         for inline in inlines {
             match inline {
+                InlineNode::Bookmark(name) => {
+                    table.intern(name);
+                }
                 InlineNode::EquationInline(eq) => {
                     if let Some(bm) = &eq.bookmark {
                         table.intern(bm);
@@ -267,7 +270,7 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
                         collect_defs_in_inlines(&lbl.content, table);
                     }
                 }
-                BlockNode::Outline { title, entries } => {
+                BlockNode::Outline { title, entries, .. } => {
                     if let Some(t) = title {
                         collect_defs_in_inlines(t, table);
                     }
@@ -346,6 +349,7 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
                 } => {
                     *bookmark = table.intern(bookmark);
                 }
+                InlineNode::Bookmark(name) => *name = table.intern(name),
                 InlineNode::EquationInline(eq) => table.rewrite_opt(&mut eq.bookmark),
                 InlineNode::Link {
                     target: Some(LinkTargetIr::Anchor(anchor)),
@@ -371,11 +375,12 @@ pub fn canonicalize_bookmark_anchors(doc: &mut DocumentIr) {
     }
 }
 
-/// Remove invisible zero-fragment `Heading` blocks created by `#show heading: none` (e.g. slide or
-/// running-header templates that introspect headings without rendering them in flow), forwarding
-/// any intra-document referenced bookmark onto the following block so links/outlines keep working.
-fn collapse_hidden_empty_headings(doc: &mut DocumentIr) {
+/// Keep auxiliary bookmarks only for referenced labels and footnotes. Remove
+/// invisible headings created by `#show heading: none`, moving their referenced
+/// bookmarks to the next block so links and outlines keep working.
+fn resolve_referenced_anchors(doc: &mut DocumentIr) {
     let mut referenced_anchors: HashSet<String> = HashSet::new();
+    let mut referenced_notes = HashSet::new();
     visit_document_inline_lists_mut(doc, &mut |inlines| {
         for inline in inlines.iter() {
             match inline {
@@ -383,8 +388,18 @@ fn collapse_hidden_empty_headings(doc: &mut DocumentIr) {
                     target: Some(LinkTargetIr::Anchor(anchor)),
                     ..
                 }
-                | InlineNode::Ref { target: anchor, .. } => {
+                | InlineNode::Ref { target: anchor, .. }
+                | InlineNode::Field {
+                    kind: FieldKindIr::PageRef { bookmark: anchor },
+                    ..
+                } => {
                     referenced_anchors.insert(anchor.clone());
+                }
+                InlineNode::Field {
+                    kind: FieldKindIr::NoteRef { id },
+                    ..
+                } => {
+                    referenced_notes.insert(*id);
                 }
                 _ => {}
             }
@@ -400,6 +415,22 @@ fn collapse_hidden_empty_headings(doc: &mut DocumentIr) {
                 }
             }
         }
+    });
+
+    // Auxiliary destinations should not affect unreferenced labels (e.g.
+    // labels used only inside diagrams), or duplicate across split frames.
+    let mut seen = HashSet::new();
+    visit_document_inline_lists_mut(doc, &mut |inlines| {
+        inlines.retain_mut(|inline| match inline {
+            InlineNode::Bookmark(name) => {
+                referenced_anchors.contains(name) && seen.insert(name.clone())
+            }
+            InlineNode::Footnote { id, referenced, .. } => {
+                *referenced = referenced_notes.contains(id);
+                true
+            }
+            _ => true,
+        });
     });
 
     let layouts = std::mem::take(&mut doc.reference_layout);
@@ -583,7 +614,12 @@ fn merge_reference_layouts(
             .trailing_transitions
             .extend(rem_flow.trailing_transitions);
     }
-    if dst.paragraph_lines.is_none() {
+    if let (Some(a), Some(b)) = (&mut dst.paragraph_lines, removed.paragraph_lines) {
+        a.line_count += b.line_count;
+        a.last_baseline_y_pt = b.last_baseline_y_pt;
+        a.has_tall_inline_object |= b.has_tall_inline_object;
+        a.uniform_baseline_step_pt = a.uniform_baseline_step_pt.or(b.uniform_baseline_step_pt);
+    } else if dst.paragraph_lines.is_none() {
         dst.paragraph_lines = removed.paragraph_lines;
     }
 }
@@ -613,7 +649,20 @@ fn merge_block_list_by_identity(
                 match same_nonzero_typst_location(origins, a.id, b.id) {
                     Some(same) => same,
                     None => {
-                        a.style.fill == b.style.fill
+                        // Untagged fragments need evidence of continuation across
+                        // a page boundary. Matching decoration is common in forms.
+                        let boundary = layouts
+                            .get(&a.id)
+                            .and_then(|l| l.span.end_page_and_bottom_y())
+                            .zip(
+                                layouts
+                                    .get(&b.id)
+                                    .and_then(|l| l.span.start_page_and_top_y()),
+                            );
+                        matches!(boundary, Some(((p, _), (q, _))) if q > p)
+                            && a.width_pt == b.width_pt
+                            && a.align == b.align
+                            && a.style.fill == b.style.fill
                             && a.style.borders.left == b.style.borders.left
                             && a.style.borders.right == b.style.borders.right
                             && (a.style.borders == b.style.borders
@@ -719,7 +768,54 @@ fn merge_continuation_child_blocks(
     layouts: &mut BTreeMap<NodeId, NodeReferenceLayout>,
 ) {
     if !b_blocks.is_empty() {
+        // A paragraph spanning three or more hard frames only has start/end
+        // tags on the outer fragments. Bridge the untagged middle runs only
+        // when the closing tag proves they are part of that same paragraph.
+        if let Some(BlockNode::Paragraph { id: end, .. }) = b_blocks.first()
+            && let Some(start) = a_blocks.iter().rposition(|block| {
+                !matches!(block, BlockNode::Paragraph { id, bookmark: None, .. }
+                    if origins.get(id).and_then(|o| o.typst_location).is_none())
+            })
+            && start + 1 < a_blocks.len()
+            && let BlockNode::Paragraph { id, .. } = &a_blocks[start]
+            && same_nonzero_typst_location(origins, *id, *end) == Some(true)
+        {
+            let (head, middle) = a_blocks.split_at_mut(start + 1);
+            if let BlockNode::Paragraph { id, content, .. } = &mut head[start] {
+                for fragment in middle {
+                    if let BlockNode::Paragraph {
+                        id: part,
+                        content: runs,
+                        ..
+                    } = fragment
+                    {
+                        content.append(runs);
+                        merge_reference_layouts(layouts, *id, *part);
+                    }
+                }
+            }
+            a_blocks.truncate(start + 1);
+        }
+        // Only rejoin fragments carrying the same paragraph tag. Untagged
+        // headings and paragraphs can also start on a continuation page.
         if let (
+            Some(BlockNode::Paragraph {
+                id: a_id, content, ..
+            }),
+            Some(BlockNode::Paragraph { id: b_id, .. }),
+        ) = (a_blocks.last_mut(), b_blocks.first())
+            && same_nonzero_typst_location(origins, *a_id, *b_id) == Some(true)
+        {
+            let BlockNode::Paragraph {
+                id, content: rest, ..
+            } = b_blocks.remove(0)
+            else {
+                unreachable!()
+            };
+            content.extend(rest);
+            coalesce_adjacent_text_runs(content);
+            merge_reference_layouts(layouts, *a_id, id);
+        } else if let (
             Some(BlockNode::Enum {
                 id: a_id,
                 items: a_items,
@@ -935,7 +1031,7 @@ where
                 visit_inlines_block_lists_mut(&mut lbl.content, f);
             }
         }
-        BlockNode::Outline { title, entries } => {
+        BlockNode::Outline { title, entries, .. } => {
             if let Some(t) = title {
                 visit_inlines_block_lists_mut(t, f);
             }
@@ -995,6 +1091,7 @@ where
             | InlineNode::Tab
             | InlineNode::LeaderTab(_)
             | InlineNode::HorizontalSpace { .. }
+            | InlineNode::Bookmark(_)
             | InlineNode::UnsupportedInline(_) => {}
         }
     }
@@ -1028,7 +1125,7 @@ where
                         visit_inline_list_recursive_mut(cap, f);
                     }
                 }
-                BlockNode::Outline { title, entries } => {
+                BlockNode::Outline { title, entries, .. } => {
                     if let Some(t) = title {
                         visit_inline_list_recursive_mut(t, f);
                     }

@@ -82,6 +82,15 @@ impl<'a> DocxWriter<'a> {
             compact_after,
             &self.doc.font_metrics,
         );
+        if self.doc.node(id).is_some_and(|n| n.unlisted_heading) {
+            let base = level.clamp(1, 6);
+            self.unlisted_styles.insert(base);
+            construct.style_id = format!("UnlistedHeading{base}");
+        } else if level > 6 {
+            let level = level.min(9);
+            self.deep_heading_styles.insert(level);
+            construct.style_id = format!("Heading{level}");
+        }
         if !collapse_before
             && let Some(before_dxa) = self.doc.solved_before_dxa(id)
         {

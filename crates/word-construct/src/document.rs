@@ -52,6 +52,8 @@ pub struct SolvedNodeLayout {
     pub shape: Option<SolvedShapeGeometry>,
     /// Pre-solved `w:before` (`dxa`) override for blocks following `<w:tbl>` containers/tables.
     pub before_dxa: Option<i64>,
+    /// Heading excluded by Typst's `outlined: false` in a document with a TOC.
+    pub unlisted_heading: bool,
     /// Pre-solved `w:after` (`dxa`) override for `ShapeBlock` / `Figure` wrappers and table-to-table separators.
     pub after_dxa: Option<i64>,
 }
@@ -383,6 +385,8 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
     let mut sections = ir.sections.clone();
     let mut solved_nodes: BTreeMap<NodeId, SolvedNodeLayout> = BTreeMap::new();
 
+    let has_toc = blocks.iter().chain(sections.iter().flat_map(|s| &s.blocks))
+        .any(|b| matches!(b, BlockNode::Outline { heading_depth: Some(_), .. }));
     let mut solve_section_lists = |ps: &mut PageSetupIr, sec_blocks: &mut Vec<BlockNode>| {
         let fallback_w = (ps.width_pt - ps.margin_left_pt - ps.margin_right_pt).max(72.0);
         let page_band = PageVerticalBand::from_page_setup(ps);
@@ -391,8 +395,9 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
             solve_container_and_figure_flow_spacing(blk_list, ir, &mut solved_nodes);
             solve_list_inter_item_spacing(blk_list, ir, &mut solved_nodes);
             lower_containers_in_blocks(blk_list, fallback_w);
-            merge_split_styled_containers(blk_list);
+            merge_split_styled_containers(blk_list, ir);
             refine_word_tables_in_blocks(blk_list, ir, fallback_w);
+            crate::table::split_repeating_tables(blk_list, ir);
             for block in blk_list.iter_mut() {
                 match block {
                     BlockNode::Paragraph {
@@ -436,7 +441,19 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                         }
                         solve_inline_shapes_recursive(content, w_line, ir, &mut solved_nodes);
                     }
-                    BlockNode::Heading { content, .. } | BlockNode::Title { content, .. } => {
+                    BlockNode::Heading { id, content, .. }
+                    | BlockNode::Title { id, content, .. } => {
+                        if has_toc
+                            && matches!(
+                                ir.origin(*id).and_then(|o| o.role.as_ref()),
+                                Some(ir::SemanticRoleIr::Heading {
+                                    outlined: false,
+                                    ..
+                                })
+                            )
+                        {
+                            solved_nodes.entry(*id).or_default().unlisted_heading = true;
+                        }
                         let w_line = compute_line_spacing_dxa_with_metrics(
                             content,
                             None,
@@ -659,7 +676,7 @@ fn blocks_have_cjk(blocks: &[BlockNode]) -> bool {
         }
         BlockNode::ShapeBlock(s) => blocks_have_cjk(&s.body),
         BlockNode::CetzCanvas(c) => c.labels.iter().any(|l| inlines_have_cjk(&l.content)),
-        BlockNode::Outline { title, entries } => {
+        BlockNode::Outline { title, entries, .. } => {
             title.as_deref().is_some_and(inlines_have_cjk)
                 || entries
                     .iter()

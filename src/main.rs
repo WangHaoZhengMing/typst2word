@@ -2,8 +2,8 @@ use std::env;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use typst2word::convert_typst_file_to_docx_with_options;
 use typst2word::ir::FontEmbedMode;
+use typst2word::{check_distinct_paths, convert_typst_file_to_docx_with_options};
 
 fn print_usage() {
     eprintln!(
@@ -122,25 +122,34 @@ fn main() -> ExitCode {
 
     let output = output_path.unwrap_or_else(|| input.with_extension("docx"));
 
+    if let Some(path) = &dump_ir_path {
+        for other in [&input, &output] {
+            if let Err(err) = check_distinct_paths(other, path) {
+                eprintln!("Error: --dump-ir {err}");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+
     match convert_typst_file_to_docx_with_options(&input, &output, sys_inputs, embed_mode) {
         Ok(ir) => {
             if let Some(ir_path) = dump_ir_path {
-                match serde_json::to_string_pretty(&ir) {
-                    Ok(json) => {
-                        if let Err(e) = std::fs::write(&ir_path, json) {
-                            eprintln!(
-                                "Warning: failed to write IR JSON to {}: {e}",
-                                ir_path.display()
-                            );
-                        }
-                    }
-                    Err(e) => eprintln!("Warning: failed to serialize IR JSON: {e}"),
+                // Recheck after creation, e.g. for a case-insensitive filesystem.
+                let dump = check_distinct_paths(&output, &ir_path)
+                    .and_then(|_| serde_json::to_vec_pretty(&ir).map_err(|e| e.to_string()))
+                    .and_then(|json| {
+                        typst2word::docx_writer::write_atomic(&ir_path, &json)
+                            .map_err(|e| e.to_string())
+                    });
+                if let Err(err) = dump {
+                    eprintln!("Failed to write IR JSON to {}: {err}", ir_path.display());
+                    return ExitCode::FAILURE;
                 }
             }
 
             let r = &ir.report;
             println!(
-                "Converted {} -> {}\n  Pages: {}, Headings: {}, Paragraphs: {}, Lists: {}, Tables: {}\n  Equations (OMML): {}, Shapes (DrawingML): {}, CeTZ Canvases: {}, Images: {}\n  Quotes: {}, Code Blocks: {}, Figures: {}, Footnotes: {}, Links: {}, Unsupported: {}",
+                "Converted {} -> {}\n  Pages: {}, Headings: {}, Paragraphs: {}, Lists: {}, Source tables: {}\n  Equations (OMML): {}, Shapes (DrawingML): {}, CeTZ Canvases: {}, Images: {}\n  Quotes: {}, Code Blocks: {}, Figures: {}, Footnotes: {}, Links: {}, Unsupported: {}",
                 input.display(),
                 output.display(),
                 r.pages_count,
@@ -159,6 +168,18 @@ fn main() -> ExitCode {
                 r.links_count,
                 r.unsupported_elements.len()
             );
+            if let Some(output) = &r.output {
+                println!(
+                    "  Word Tables: {}, Footnotes: {}, Dynamic TOCs: {}\n  Quality: {}",
+                    output.tables_count,
+                    output.footnotes_count,
+                    output.dynamic_tocs_count,
+                    output.quality.label()
+                );
+                for issue in output.notes.iter().chain(&output.structural_errors) {
+                    eprintln!("  ⚠️  {issue}");
+                }
+            }
             let mut seen_compiler_warnings = std::collections::BTreeSet::new();
             for w in &r.compiler_warnings {
                 if seen_compiler_warnings.insert(w.as_str()) {

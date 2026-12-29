@@ -24,12 +24,105 @@ pub(crate) struct SemanticContainerStyle {
     pub(crate) fill: Option<String>,
     pub(crate) borders: BordersIr,
     pub(crate) uniform_stroke: Option<StrokeIr>,
+    inset: SidesPtIr,
+}
+
+/// Fold horizontal rules around a flush, same-width frame into its cell borders.
+/// A second parallel rule spaced by one stroke width makes a double border.
+/// Keep independent inset, filled, rounded, or differently coloured boxes nested.
+fn fold_frame_borders(outer: &mut ContainerIr) {
+    let [BlockNode::Container(inner)] = outer.body.as_mut_slice() else {
+        return;
+    };
+    let (Some(w), Some(iw), Some(h), Some(ih)) = (
+        outer.width_pt,
+        inner.width_pt,
+        outer.height_pt,
+        inner.height_pt,
+    ) else {
+        return;
+    };
+    let edges = &outer.style.borders;
+    let mut combined = inner.style.borders.clone();
+    if edges.left.is_some()
+        || edges.right.is_some()
+        || combined.left.is_none()
+        || combined.right.is_none()
+        || outer.style.fill.is_some()
+        || inner.style.fill.is_some()
+        || outer.style.corner_radius_pt.is_some()
+        || inner.style.corner_radius_pt.is_some()
+        || (w - iw).abs() > 0.1
+        || inner.left_indent_pt.abs() > 0.1
+        || inner.align != outer.align
+    {
+        return;
+    }
+
+    let mut expected_gap = 0.0;
+    let mut paired = false;
+    for (rule, edge) in [
+        (&edges.top, &mut combined.top),
+        (&edges.bottom, &mut combined.bottom),
+    ] {
+        let Some(rule) = rule else { continue };
+        if let Some(existing) = edge {
+            if existing.double || existing.dash != DashPatternIr::Solid || existing != rule {
+                return;
+            }
+            existing.double = true;
+            expected_gap += 2.0 * rule.thickness_pt;
+            paired = true;
+        } else {
+            *edge = Some(rule.clone());
+        }
+    }
+    let gap = h - ih;
+    let single_width = edges
+        .top
+        .iter()
+        .chain(&edges.bottom)
+        .map(|s| s.thickness_pt)
+        .sum::<f64>();
+    if (paired && (gap - expected_gap).abs() > 0.1)
+        || (!paired && (gap < -0.1 || gap > 2.0 * single_width + 0.1))
+    {
+        return;
+    }
+    outer.style.borders = combined;
+    outer.style.inset = inner.style.inset;
+    outer.breakable &= inner.breakable;
+    outer.sticky |= inner.sticky;
+    outer.body = std::mem::take(&mut inner.body);
+}
+
+/// Extract the artwork of an otherwise empty rule before a thin group can
+/// become an inline shape and acquire paragraph spacing.
+fn single_rule_width(nodes: &[TreeNode], thickness: f64) -> Option<f64> {
+    match nodes {
+        [
+            TreeNode::Group {
+                group, children, ..
+            },
+        ] if group.frame.size().y.to_pt() <= 3.0 * thickness.max(1.0) => {
+            single_rule_width(children, thickness)
+        }
+        [TreeNode::Element { elem, children, .. }] if elem.is::<ArtifactElem>() => {
+            single_rule_width(children, thickness)
+        }
+        [TreeNode::Shape { shape, .. }] => {
+            let size = shape.geometry.bbox(None).size();
+            (size.y.to_pt() <= thickness + 0.1 && size.x.to_pt() > 12.0).then(|| size.x.to_pt())
+        }
+        _ => None,
+    }
 }
 
 impl<'a> ExtractorContext<'a> {
     fn resolve_block_elem_box_style(
         blk: &Packed<BlockElem>,
         ch: StyleChain,
+        inset: SidesPtIr,
     ) -> Option<SemanticContainerStyle> {
         let fill = blk.fill.get_ref(ch).as_ref().and_then(paint_to_hex);
         let resolved_stroke = blk.stroke.resolve(ch);
@@ -65,6 +158,7 @@ impl<'a> ExtractorContext<'a> {
             fill,
             borders,
             uniform_stroke,
+            inset,
         })
     }
 
@@ -164,6 +258,9 @@ impl<'a> ExtractorContext<'a> {
             let b = s.geometry.bbox(None);
             let sw = b.size().x.to_pt().abs();
             let sh = b.size().y.to_pt().abs();
+            // Opposite edges can share a drawing origin. Measure the actual outline,
+            // removing subtraction noise so page fragments compare equal to tagged strokes.
+            let thickness = |pt: f64| (pt.max(0.25) * 1e6).round() / 1e6;
             if sw > max_w_pt {
                 max_w_pt = sw;
             }
@@ -190,7 +287,7 @@ impl<'a> ExtractorContext<'a> {
                     .or_else(|| {
                         s.fill.as_ref().and_then(paint_to_hex).map(|c| StrokeIr {
                             color: c,
-                            thickness_pt: sh.max(0.5),
+                            thickness_pt: thickness(sh),
                             dash: DashPatternIr::Solid,
                             ..Default::default()
                         })
@@ -211,13 +308,17 @@ impl<'a> ExtractorContext<'a> {
                     .or_else(|| {
                         s.fill.as_ref().and_then(paint_to_hex).map(|c| StrokeIr {
                             color: c,
-                            thickness_pt: sw.max(0.5),
+                            thickness_pt: thickness(sw),
                             dash: DashPatternIr::Solid,
                             ..Default::default()
                         })
                     });
                 if let Some(st) = border_stroke {
-                    if (spos.x.to_pt() - min_shape_x).abs() <= 4.0 {
+                    let x = (spos.x + b.min.x).to_pt();
+                    let is_left = frame_size.map_or((x - min_shape_x).abs() <= 4.0, |size| {
+                        x + sw / 2.0 < size.x.to_pt() / 2.0
+                    });
+                    if is_left {
                         left_accent_border = Some(st);
                     } else {
                         right_border = Some(st);
@@ -633,7 +734,19 @@ impl<'a> ExtractorContext<'a> {
                 }));
             }
 
-            return Some(BlockNode::Container(ContainerIr {
+            // The left/right frame owns the content padding. The first visible line
+            // can be indented, and horizontal and vertical insets are independent.
+            let inset = if let Some(sem) = semantic_style
+                && cell_borders.left.is_some()
+                && cell_borders.right.is_some()
+                && cell_borders.top.is_none()
+                && cell_borders.bottom.is_none()
+            {
+                sem.inset
+            } else {
+                inset
+            };
+            let mut container = ContainerIr {
                 id,
                 style: ContainerStyleIr {
                     fill,
@@ -642,13 +755,15 @@ impl<'a> ExtractorContext<'a> {
                     inset,
                 },
                 width_pt: Some(width_pt),
-                height_pt: Some(height_pt),
+                height_pt: Some(frame_size.map_or(height_pt, |size| size.y.to_pt())),
                 align: inherited_align,
                 left_indent_pt: 0.0,
                 breakable,
                 sticky,
                 body: body_blocks,
-            }));
+            };
+            fold_frame_borders(&mut container);
+            return Some(BlockNode::Container(container));
         }
 
         self.report.shapes_count += 1;
@@ -750,7 +865,17 @@ impl<'a> ExtractorContext<'a> {
                 }
                 _ => Self::resolve_length_pt(ch.get(ParElem::spacing), base_font_pt),
             };
-            let semantic_style = Self::resolve_block_elem_box_style(blk, ch);
+            let resolved_inset = blk.inset.resolve(ch);
+            let resolve_side = |rel_opt: Option<typst::layout::Rel<Abs>>, ref_len: f64| {
+                rel_opt.map_or(0.0, |rel| rel.abs.to_pt() + rel.rel.get() * ref_len)
+            };
+            let inset = SidesPtIr {
+                left: resolve_side(resolved_inset.left, avail_w),
+                right: resolve_side(resolved_inset.right, avail_w),
+                top: resolve_side(resolved_inset.top, avail_h),
+                bottom: resolve_side(resolved_inset.bottom, avail_h),
+            };
+            let semantic_style = Self::resolve_block_elem_box_style(blk, ch, inset);
             let has_fill_or_stroke = semantic_style.is_some()
                 || blk.fill.get_ref(ch).is_some()
                 || blk
@@ -764,17 +889,7 @@ impl<'a> ExtractorContext<'a> {
             let inset_pt = if has_fill_or_stroke {
                 (0.0, 0.0, 0.0, 0.0)
             } else {
-                let resolved_inset = blk.inset.resolve(ch);
-                let resolve_side =
-                    |rel_opt: Option<typst::layout::Rel<typst::layout::Abs>>, ref_len: f64| {
-                        rel_opt.map_or(0.0, |rel| rel.abs.to_pt() + rel.rel.get() * ref_len)
-                    };
-                (
-                    resolve_side(resolved_inset.left, avail_w),
-                    resolve_side(resolved_inset.right, avail_w),
-                    resolve_side(resolved_inset.top, avail_h),
-                    resolve_side(resolved_inset.bottom, avail_h),
-                )
+                (inset.left, inset.right, inset.top, inset.bottom)
             };
             (
                 blk.breakable.get(ch),
@@ -793,6 +908,28 @@ impl<'a> ExtractorContext<'a> {
             return vec![BlockNode::CetzCanvas(canvas)];
         }
         if let Some((breakable, sticky, _, _, _, ref semantic_style)) = blk_props {
+            if let Some(sem) = semantic_style
+                && sem.fill.is_none()
+                && sem.borders.left.is_none()
+                && sem.borders.right.is_none()
+                && let Some(stroke) = sem.borders.top.as_ref().xor(sem.borders.bottom.as_ref())
+                && let Some(length_pt) = single_rule_width(children, stroke.thickness_pt)
+            {
+                let id = self.alloc_node_with_fragments(
+                    elem.span(),
+                    Some(loc),
+                    Some(SemanticRoleIr::Shape),
+                    children,
+                );
+                self.report.shapes_count += 1;
+                return vec![BlockNode::HorizontalRule {
+                    id,
+                    length_pt,
+                    stroke: stroke.clone(),
+                    align: inherited_align,
+                    left_indent_pt: 0.0,
+                }];
+            }
             if let Some(styled_box) = self.try_extract_styled_container_nodes(
                 None,
                 elem.span(),

@@ -408,12 +408,14 @@ impl WasmWorkspace {
             Vec::new()
         };
 
-        let ir = extract_document_ir_with_embed_mode(&compiled, &world, self.embed_fonts_mode);
-        let report_json = serde_json::to_string(&ir.report).unwrap_or_else(|_| "{}".to_string());
+        let mut ir = extract_document_ir_with_embed_mode(&compiled, &world, self.embed_fonts_mode);
         let word_doc = build_word_document(&ir);
         comemo::evict(10);
 
-        match write_docx_to_bytes(&word_doc) {
+        let bytes =
+            docx_writer::write_docx_with_report(&word_doc, Default::default(), &mut ir.report);
+        let report_json = serde_json::to_string(&ir.report).unwrap_or_else(|_| "{}".to_string());
+        match bytes {
             Ok(docx_bytes) => WasmConversionOutput {
                 status: "ok",
                 docx_bytes,
@@ -856,6 +858,9 @@ mod tests {
         let out = ws.compile_and_convert(true);
         assert_eq!(out.status(), "ok", "unexpected error: {:?}", out.error());
         assert!(!out.docx_bytes().is_empty());
+        assert!(preview_ok.report.as_ref().unwrap().output.is_none());
+        let report: ir::ConversionReport = serde_json::from_str(&out.report_json()).unwrap();
+        assert!(report.output.unwrap().structural_errors.is_empty());
 
         let openxml = ws.export_openxml_dto().unwrap();
         assert!(openxml.docx_size_bytes > 0);

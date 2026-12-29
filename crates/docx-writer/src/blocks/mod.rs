@@ -190,8 +190,18 @@ impl<'a> DocxWriter<'a> {
                     BlockNode::ImageBlock(img) => {
                         self.render_image_block_collapsed(img, nb.collapse_before, out);
                     }
-                    BlockNode::Outline { title, entries } => {
-                        self.render_outline(title.as_deref(), entries, nb.collapse_before, out);
+                    BlockNode::Outline {
+                        title,
+                        entries,
+                        heading_depth,
+                    } => {
+                        self.render_outline(
+                            title.as_deref(),
+                            entries,
+                            *heading_depth,
+                            nb.collapse_before,
+                            out,
+                        );
                     }
                     BlockNode::Bibliography {
                         title,
@@ -377,8 +387,12 @@ impl<'a> DocxWriter<'a> {
             BlockNode::ImageBlock(img) => {
                 self.render_image_block(img, out);
             }
-            BlockNode::Outline { title, entries } => {
-                self.render_outline(title.as_deref(), entries, false, out);
+            BlockNode::Outline {
+                title,
+                entries,
+                heading_depth,
+            } => {
+                self.render_outline(title.as_deref(), entries, *heading_depth, false, out);
             }
             BlockNode::Bibliography {
                 title,

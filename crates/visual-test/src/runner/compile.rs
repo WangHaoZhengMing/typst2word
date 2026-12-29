@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use compiler::{TypstWorld, compile_world};
-use docx_writer::{DocxWriteOptions, write_docx_to_bytes_with_options};
+use docx_writer::{DocxWriteOptions, write_docx_with_report};
 use extract::extract_document_ir;
 use image::{ImageBuffer, Rgba};
 use rayon::prelude::*;
@@ -177,18 +177,15 @@ fn compile_single_case(
         }
     }
 
-    let ir = extract_document_ir(&compiled, &world);
+    let mut ir = extract_document_ir(&compiled, &world);
     let typst_page_count = ir.report.pages_count;
-    if let Ok(ir_json) = serde_json::to_string_pretty(&ir) {
-        let _ = fs::write(&ir_json_path, ir_json);
-    }
-
     let word_doc = build_word_document(&ir);
-    let docx_bytes = match write_docx_to_bytes_with_options(
+    let docx_bytes = match write_docx_with_report(
         &word_doc,
         DocxWriteOptions {
             page_margin_calibration: PageMarginCalibration::Preserve,
         },
+        &mut ir.report,
     ) {
         Ok(b) => b,
         Err(err) => {
@@ -204,6 +201,9 @@ fn compile_single_case(
         }
     };
 
+    if let Ok(ir_json) = serde_json::to_string_pretty(&ir) {
+        let _ = fs::write(&ir_json_path, ir_json);
+    }
     let mut hasher = Sha256::new();
     hasher.update(&docx_bytes);
     let docx_sha256: String = hasher

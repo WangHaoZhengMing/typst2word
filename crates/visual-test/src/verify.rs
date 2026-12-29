@@ -95,6 +95,14 @@ pub fn summarize_and_verify(
     let mut pg_mar_xml = String::new();
     let mut checks = Vec::new();
 
+    if let Some(output) = &ir.report.output {
+        checks.push(CheckItem {
+            name: "Word fields, bookmarks, footnotes and numbering".into(),
+            passed: output.structural_errors.is_empty(),
+            detail: output.structural_errors.join(" / "),
+        });
+    }
+
     // 1. Well-formed XML parse check + `<w:pgMar>` single/multi-section checks
     match roxmltree::Document::parse(document_xml) {
         Ok(xml_doc) => {
@@ -104,6 +112,7 @@ pub fn summarize_and_verify(
                 detail: "word/document.xml parsed cleanly".to_string(),
             });
 
+            checks.push(verify_text_order(ir, &xml_doc));
             let pg_mars: Vec<ParsedPgMar> = xml_doc
                 .descendants()
                 .filter(|n| n.is_element() && n.tag_name().name() == "pgMar")
@@ -337,6 +346,105 @@ pub fn summarize_and_verify(
     (summary, checks)
 }
 
+/// Compare logical text with the emitted runs, including nested table cells and lists.
+/// Ignore whitespace changes from line breaking, generated prefixes, and repeated rows.
+/// Math, drawing text and fields have their own layout/serialization rules.
+fn verify_text_order(ir: &DocumentIr, xml: &roxmltree::Document<'_>) -> CheckItem {
+    fn collect_inlines(items: &[ir::InlineNode], expected: &mut Vec<String>) {
+        use ir::InlineNode;
+        for item in items {
+            match item {
+                InlineNode::Text(run) => {
+                    let text: String = run.text.split_whitespace().collect();
+                    if !text.is_empty() {
+                        expected.push(text);
+                    }
+                }
+                InlineNode::Link { content, .. }
+                | InlineNode::Citation { content, .. }
+                | InlineNode::Ref { content, .. } => collect_inlines(content, expected),
+                _ => {}
+            }
+        }
+    }
+
+    fn collect(blocks: &[BlockNode], expected: &mut Vec<String>) {
+        for block in blocks {
+            match block {
+                BlockNode::Heading { content, .. }
+                | BlockNode::Title { content, .. }
+                | BlockNode::Paragraph { content, .. } => collect_inlines(content, expected),
+                BlockNode::Terms { items, .. } => {
+                    for item in items {
+                        collect_inlines(&item.term, expected);
+                        collect(&item.description, expected);
+                    }
+                }
+                BlockNode::Outline { title, entries, .. } => {
+                    collect_inlines(title.as_deref().unwrap_or_default(), expected);
+                    for entry in entries {
+                        collect_inlines(&entry.title, expected);
+                    }
+                }
+                BlockNode::Bibliography { title, entries, .. } => {
+                    collect_inlines(title.as_deref().unwrap_or_default(), expected);
+                    for entry in entries {
+                        collect_inlines(&entry.content, expected);
+                    }
+                }
+                BlockNode::Container(c) => collect(&c.body, expected),
+                BlockNode::Quote { body, .. }
+                | BlockNode::Columns { body, .. }
+                | BlockNode::Figure { body, .. } => collect(body, expected),
+                BlockNode::Table(t) => {
+                    for cell in t.rows.iter().flat_map(|row| &row.cells) {
+                        collect(&cell.blocks, expected);
+                    }
+                }
+                BlockNode::Enum { items, .. } => {
+                    for item in items {
+                        collect(&item.blocks, expected);
+                    }
+                }
+                BlockNode::List { items, .. } => {
+                    for item in items {
+                        collect(&item.blocks, expected);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut expected = Vec::new();
+    collect(&ir.blocks, &mut expected);
+    for section in &ir.sections {
+        collect(&section.blocks, &mut expected);
+    }
+    const W: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    let text: String = xml
+        .descendants()
+        .filter(|n| n.has_tag_name((W, "t")))
+        .filter_map(|n| n.text())
+        .flat_map(str::split_whitespace)
+        .collect();
+    let mut remaining = text.as_str();
+    let mut check = CheckItem {
+        name: "Body text in source order".into(),
+        passed: true,
+        detail: format!("{} ordered text runs", expected.len()),
+    };
+    for (i, value) in expected.iter().enumerate() {
+        if let Some((_, rest)) = remaining.split_once(value) {
+            remaining = rest;
+        } else {
+            check.passed = false;
+            check.detail = format!("Missing or reordered text run {}: {:.80}", i + 1, value);
+            break;
+        }
+    }
+    check
+}
+
 fn round2(v: f64) -> f64 {
     (v * 100.0).round() / 100.0
 }
@@ -385,4 +493,34 @@ pub fn pretty_format_xml(xml: &str) -> String {
         i += next_lt;
     }
     out
+}
+
+#[cfg(test)]
+mod semantic_tests {
+    use super::*;
+
+    #[test]
+    fn detects_reordering_even_when_all_text_runs_are_present() {
+        let world = compiler::TypstWorld::from_str(
+            "First\n\n#table(columns: 2, [#link(\"https://example.org\")[Second]], [Third])",
+            None,
+        );
+        let compiled = compiler::compile_world(&world).unwrap();
+        let ir = extract::extract_document_ir_with_embed_mode(
+            &compiled,
+            &world,
+            ir::FontEmbedMode::None,
+        );
+        let check = |runs: &str| {
+            let raw = format!(
+                r#"<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">{runs}</w:document>"#
+            );
+            verify_text_order(&ir, &roxmltree::Document::parse(&raw).unwrap()).passed
+        };
+        assert!(check(
+            "<w:t>First</w:t><w:t>Sec</w:t><w:t>ond</w:t><w:t>Third</w:t>"
+        ));
+        assert!(!check("<w:t>First</w:t><w:t>Third</w:t><w:t>Second</w:t>"));
+        assert!(!check("<w:t>First</w:t><w:t>Third</w:t>"));
+    }
 }

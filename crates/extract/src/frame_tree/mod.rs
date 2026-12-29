@@ -347,6 +347,28 @@ impl<'a> ExtractorContext<'a> {
                                 children: Vec::new(),
                             });
                         }
+                    } else if !is_preview
+                        && let Some(elem) = self.anchors.split_paragraphs.remove(&loc)
+                    {
+                        // The previous hard frame ended mid-paragraph. Reattach only
+                        // the inline runs preceding its matching end tag, leaving
+                        // repeated border artwork and following blocks alone.
+                        let nodes = stack
+                            .last_mut()
+                            .map_or(&mut *root_nodes, |s| &mut s.children);
+                        let start = nodes
+                            .iter()
+                            .rposition(|n| !Self::is_stray_inline_node(n))
+                            .map_or(0, |i| i + 1);
+                        if start < nodes.len() {
+                            let children = nodes.split_off(start);
+                            nodes.push(TreeNode::Element {
+                                elem,
+                                loc,
+                                pos,
+                                children,
+                            });
+                        }
                     }
                 }
                 FrameItem::Group(group) => {
@@ -564,6 +586,14 @@ impl<'a> ExtractorContext<'a> {
             self.flush_pending_split_group(root_nodes, stack);
         }
         while let Some(mut closed) = stack.pop() {
+            if preview_visited.is_none()
+                && self.anchors.group_tree_depth > 0
+                && closed.elem.is::<typst::model::ParElem>()
+            {
+                self.anchors
+                    .split_paragraphs
+                    .insert(closed.loc, closed.elem.clone());
+            }
             self.attach_detached_child_groups(&mut closed, preview_visited.as_deref_mut());
             let node = TreeNode::Element {
                 elem: closed.elem,

@@ -39,6 +39,10 @@ impl<'a> DocxWriter<'a> {
 
     pub(crate) fn render_inline(&mut self, inline: &InlineNode, out: &mut String) {
         match inline {
+            InlineNode::Bookmark(name) => {
+                let id = self.emit_bookmark_start(name, out);
+                Self::emit_bookmark_end(id, out);
+            }
             InlineNode::Field { kind, format, content } => {
                 // In Word field syntax, general format switches (`\* ...`) must precede
                 // field-specific switches such as `PAGEREF`'s `\h` hyperlink switch.
@@ -48,6 +52,9 @@ impl<'a> DocxWriter<'a> {
                     word_construct::model::FieldKindIr::SectionPages => "SECTIONPAGES".to_string(),
                     word_construct::model::FieldKindIr::PageRef { bookmark } => {
                         format!("PAGEREF {bookmark}")
+                    }
+                    word_construct::model::FieldKindIr::NoteRef { id } => {
+                        format!(r"NOTEREF _typst_note_{id} \h \f")
                     }
                     word_construct::model::FieldKindIr::StyleRef { target } => {
                         format!("STYLEREF {target}")
@@ -64,7 +71,11 @@ impl<'a> DocxWriter<'a> {
                 // Word's modal "This document contains fields that may refer to other files"
                 // prompt on open. `PageRef` already carries Typst's evaluated page text in
                 // `content` and remains live for hyperlink navigation (`\h`) and manual update.
-                let dirty_attr = if matches!(kind, word_construct::model::FieldKindIr::PageRef { .. }) {
+                let dirty_attr = if matches!(
+                    kind,
+                    word_construct::model::FieldKindIr::PageRef { .. }
+                        | word_construct::model::FieldKindIr::NoteRef { .. }
+                ) {
                     ""
                 } else {
                     r#" w:dirty="true""#
@@ -138,10 +149,11 @@ impl<'a> DocxWriter<'a> {
             }
             InlineNode::Footnote {
                 id,
-                number_text: _,
+                referenced,
                 content,
+                ..
             } => {
-                self.render_footnote_ref(*id, content, out);
+                self.render_footnote_ref(*id, *referenced, content, out);
             }
             InlineNode::LineBreak => {
                 out.push_str("<w:r><w:br/></w:r>");

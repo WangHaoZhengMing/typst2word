@@ -16,6 +16,9 @@ impl<'a> DocxWriter<'a> {
         ctx: &ListItemConstruct<'_>,
         out: &mut String,
     ) {
+        if matches!(ctx.marker, ListMarkerConstruct::CustomPrefix(_)) {
+            self.fallbacks.literal_marker = true;
+        }
         let item_layout = ctx.solve_item_layout();
         let after_dxa = item_layout.first_after_dxa;
         let hanging_dxa = item_layout.hanging_dxa;

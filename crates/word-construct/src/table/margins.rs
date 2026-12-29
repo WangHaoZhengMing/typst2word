@@ -11,6 +11,8 @@ use crate::units::pt_to_dxa;
 pub enum TableCellRole {
     /// A single-cell `#block(fill: ..., stroke: ...)` styled container table.
     StyledContainer,
+    /// Framed paragraphs with explicit line boxes already include their leading.
+    FixedLineContainer,
     /// A semantic data table cell (`#table(...)`).
     ///
     /// When `has_explicit_text_edge` is true, the cell's text sets explicit `text(top-edge: ...)`
@@ -31,7 +33,7 @@ impl TableCellRole {
     pub const fn vertical_top_trim_pt(self, inset_top_pt: f64) -> f64 {
         match self {
             Self::StyledContainer if inset_top_pt > 0.5 => -1.5,
-            Self::StyledContainer => 0.0,
+            Self::StyledContainer | Self::FixedLineContainer => 0.0,
             Self::SemanticTable { has_list: true, .. } | Self::LayoutGrid { has_list: true } => 3.8,
             Self::SemanticTable {
                 has_list: false,
@@ -86,7 +88,9 @@ impl TableCellRole {
                 (inset_left_pt - 0.2).max(0.0),
                 (inset_right_pt - 0.2).max(0.0),
             ),
-            Self::LayoutGrid { .. } => (inset_left_pt.max(0.0), inset_right_pt.max(0.0)),
+            Self::LayoutGrid { .. } | Self::FixedLineContainer => {
+                (inset_left_pt.max(0.0), inset_right_pt.max(0.0))
+            }
         }
     }
 }

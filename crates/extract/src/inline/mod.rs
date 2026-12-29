@@ -138,6 +138,17 @@ impl<'a> ExtractorContext<'a> {
                     }
                     *last_x_end = Some(x_pt + text.width().to_pt());
 
+                    // None as a run color means automatic (usually black) in Word.
+                    // Preserve the advance of transparent glyphs without writing visible text.
+                    if matches!(&text.fill, Paint::Solid(c) if c.to_vec4_u8()[3] == 0)
+                        && text.stroke.is_none()
+                    {
+                        out.push(InlineNode::HorizontalSpace {
+                            width_pt: text.width().to_pt(),
+                            weak: false,
+                        });
+                        continue;
+                    }
                     if let Paint::Tiling(_) = &text.fill {
                         let unsup = self.record_unsupported_paint("text.fill", Span::detached());
                         out.push(InlineNode::UnsupportedInline(unsup));
@@ -234,6 +245,13 @@ impl<'a> ExtractorContext<'a> {
                     pos,
                     children,
                 } => {
+                    if elem.label().is_some()
+                        && !elem.is::<FootnoteElem>()
+                        && !elem.is::<EquationElem>()
+                        && let Some(name) = self.anchors.bookmarks.get(loc)
+                    {
+                        out.push(InlineNode::Bookmark(name.clone()));
+                    }
                     let prev_scope = state.scope_loc;
                     if self.compiled.semantics.get(*loc).is_some() {
                         state.scope_loc = Some(*loc);
@@ -437,8 +455,8 @@ impl<'a> ExtractorContext<'a> {
         }
 
         // 3. Footnote Reference (`footnote.rs`).
-        if elem.is::<FootnoteElem>() {
-            self.extract_inline_footnote(loc, children, out);
+        if let Some(note) = elem.to_packed::<FootnoteElem>() {
+            self.extract_inline_footnote(note, loc, children, out);
             *last_x_end = None;
             return;
         }

@@ -10,6 +10,7 @@ impl<'a> DocxWriter<'a> {
     pub(crate) fn render_footnote_ref(
         &mut self,
         id: usize,
+        referenced: bool,
         content: &[BlockNode],
         out: &mut String,
     ) {
@@ -19,9 +20,14 @@ impl<'a> DocxWriter<'a> {
                 blocks: content.to_vec(),
             });
         }
+        let bookmark =
+            referenced.then(|| self.emit_bookmark_start(&format!("_typst_note_{id}"), out));
         let _ = write!(
             out,
             r#"<w:r><w:rPr><w:rStyle w:val="FootnoteReference"/><w:vertAlign w:val="superscript"/></w:rPr><w:footnoteReference w:id="{id}"/></w:r>"#
         );
+        if let Some(bookmark) = bookmark {
+            Self::emit_bookmark_end(bookmark, out);
+        }
     }
 }

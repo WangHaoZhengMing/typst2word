@@ -11,7 +11,10 @@ use crate::writer::{DocxWriter, SectionFurnitureRels};
 use crate::xml::escape_xml;
 
 impl<'a> DocxWriter<'a> {
-    pub(crate) fn build(&mut self) -> Result<Vec<u8>, String> {
+    pub(crate) fn build(
+        &mut self,
+        report: Option<&mut word_construct::model::ConversionReport>,
+    ) -> Result<Vec<u8>, String> {
         let setups: Vec<_> = std::iter::once(self.doc.page_setup.clone())
             .chain(self.doc.sections.iter().map(|s| s.page_setup.clone()))
             .collect();
@@ -179,6 +182,16 @@ impl<'a> DocxWriter<'a> {
         let cursor = zip
             .finish()
             .map_err(|e| format!("failed to finalize docx zip: {e}"))?;
+        if let Some(report) = report {
+            let parts = std::iter::once(("document", document_xml.as_str()))
+                .chain(std::iter::once(("footnotes", footnotes_xml.as_str())))
+                .chain(
+                    furniture_xml
+                        .iter()
+                        .map(|(name, text)| (name.as_str(), text.as_str())),
+                );
+            report.output = Some(self.audit_output(report, parts, &numbering_xml));
+        }
         Ok(cursor.into_inner())
     }
 

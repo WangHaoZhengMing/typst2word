@@ -4,8 +4,10 @@ mod item;
 
 use std::fmt::Write as _;
 
-use word_construct::list::{ListSequenceSource, solve_list_sequence_construct};
 use crate::writer::DocxWriter;
+use word_construct::list::{
+    ListItemConstruct, ListMarkerConstruct, ListSequenceSource, solve_list_sequence_construct,
+};
 use word_construct::model::{
     BlockNode, EnumItemIr, InlineNode, ListItemIr, NodeId, TermItemIr, TextRunIr,
 };
@@ -202,9 +204,7 @@ impl<'a> DocxWriter<'a> {
         {
             first.before_dxa = first.before_dxa.max(first.item_gap_dxa.max(112));
         }
-        for item_construct in &constructs {
-            self.render_list_or_enum_item_blocks(item_construct.blocks, item_construct, out);
-        }
+        self.render_enum_sequence(items, constructs, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -242,9 +242,7 @@ impl<'a> DocxWriter<'a> {
         {
             first.before_dxa = 0;
         }
-        for item_construct in &constructs {
-            self.render_list_or_enum_item_blocks(item_construct.blocks, item_construct, out);
-        }
+        self.render_enum_sequence(items, constructs, out);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -277,8 +275,32 @@ impl<'a> DocxWriter<'a> {
             trailing_after_dxa,
             line_dxa_override,
         );
-        for item_construct in &constructs {
-            self.render_list_or_enum_item_blocks(item_construct.blocks, item_construct, out);
+        self.render_enum_sequence(items, constructs, out);
+    }
+
+    /// Reuse Word numbering for contiguous runs and restart it on every
+    /// discontinuity (including descending lists and explicit item numbers).
+    fn render_enum_sequence(
+        &mut self,
+        items: &[EnumItemIr],
+        constructs: Vec<ListItemConstruct<'_>>,
+        out: &mut String,
+    ) {
+        let mut sequence = None;
+        for (item, mut ctx) in items.iter().zip(constructs) {
+            if let ListMarkerConstruct::NumberedLevel(level) = ctx.marker
+                && let Some(value) = item.number
+            {
+                ctx.num_id = match sequence {
+                    None => ctx.num_id,
+                    Some((expected, id)) if expected == Some(value) => id,
+                    _ => self.alloc_enum_num_id(level, value),
+                };
+                sequence = Some((value.checked_add(1), ctx.num_id));
+            } else {
+                sequence = Some((None, ctx.num_id));
+            }
+            self.render_list_or_enum_item_blocks(ctx.blocks, &ctx, out);
         }
     }
 

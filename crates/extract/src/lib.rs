@@ -195,8 +195,7 @@ impl<'a> ExtractorContext<'a> {
                 let orig_slice = kept_page_indices
                     .get(range.clone())
                     .unwrap_or(&[]);
-                let nodes = self.build_document_frame_tree_for_pages(orig_slice);
-                let blocks = self.extract_blocks_from_nodes(&nodes, 0, HAlignIr::Left);
+                let blocks = self.extract_section_pages(orig_slice, &page_is_visually_blank);
                 ir::DocumentSectionIr {
                     page_setup: setup,
                     blocks,
@@ -239,6 +238,45 @@ impl<'a> ExtractorContext<'a> {
         doc.report = self.report.clone();
         doc.anchors = anchors;
         doc
+    }
+
+    /// Materialize intentional blank pages before redundant break cleanup. Typst
+    /// has already removed weak breaks and parity padding is excluded by the caller.
+    fn extract_section_pages(&mut self, pages: &[usize], blank: &[bool]) -> Vec<ir::BlockNode> {
+        use ir::BlockNode;
+        let mut blocks = Vec::new();
+        let mut start = 0;
+        while start < pages.len() {
+            let empty = blank[pages[start]];
+            let end = if empty {
+                start + 1
+            } else {
+                (start + 1..pages.len())
+                    .find(|&i| blank[pages[i]])
+                    .unwrap_or(pages.len())
+            };
+            let nodes = self.build_document_frame_tree_for_pages(&pages[start..end]);
+            let mut part = self.extract_blocks_from_nodes(&nodes, 0, HAlignIr::Left);
+            if empty && part.iter().all(|b| matches!(b, BlockNode::PageBreak)) {
+                part.clear();
+                part.push(BlockNode::Paragraph {
+                    id: ir::NodeId::UNSET,
+                    content: Vec::new(),
+                    bookmark: None,
+                    style: ir::ParagraphStyleIr {
+                        line_spacing_pt: Some(1.0),
+                        space_after_pt: 0.0,
+                        ..Default::default()
+                    },
+                });
+            }
+            if start > 0 {
+                blocks.push(BlockNode::PageBreak);
+            }
+            blocks.append(&mut part);
+            start = end;
+        }
+        blocks
     }
 
     fn page_trailing_parity_break(nodes: &[crate::frame_tree::TreeNode]) -> Option<Parity> {

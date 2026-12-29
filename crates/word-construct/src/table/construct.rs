@@ -321,6 +321,9 @@ pub fn effective_table_cell_valign(
 #[inline]
 pub fn resolve_table_cell_role(kind: TableKindIr, cell_blocks: &[BlockNode]) -> TableCellRole {
     match kind {
+        TableKindIr::StyledContainer if cell_blocks.iter().any(|b| {
+            matches!(b, BlockNode::Paragraph { style, .. } if style.exact_line_height_pt.is_some())
+        }) => TableCellRole::FixedLineContainer,
         TableKindIr::StyledContainer => TableCellRole::StyledContainer,
         TableKindIr::SemanticTable => TableCellRole::SemanticTable {
             has_list: cell_blocks
@@ -356,6 +359,17 @@ pub fn solve_table_cell_paragraph_style(
         cell_style.space_before_pt = 0.0;
     } else if matches!(prev_block, Some(BlockNode::Table(_))) {
         cell_style.space_before_pt = cell_style.space_before_pt.max(11.0);
+    }
+    if table_kind == TableKindIr::StyledContainer
+        && idx + 1 == len
+        && content.is_empty()
+        && style.resolved_font_size_pt.is_none()
+        && style.breakable
+        && style.line_spacing_pt == Some(1.0)
+        && style.space_after_pt > 0.0
+    {
+        // Tall empty blocks store all but the first point of their height as space-after.
+        return cell_style;
     }
     if idx + 1 == len || matches!(next_block, Some(BlockNode::HorizontalRule { .. })) {
         cell_style.space_after_pt = 0.0;

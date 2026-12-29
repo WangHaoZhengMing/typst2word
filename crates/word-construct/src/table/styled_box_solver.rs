@@ -6,11 +6,131 @@ use ir::{
     TableColTrackIr, TableIr, TableKindIr, TableRowIr, VAlignIr,
 };
 
-pub(super) fn solve_styled_container(tbl: &mut TableIr) {
+pub(super) fn solve_styled_container(tbl: &mut TableIr, ir: &DocumentIr) {
+    let framed = tbl.rows.iter().flat_map(|r| &r.cells).any(|cell| {
+        let b = &cell.borders;
+        b.top.iter().chain(&b.bottom).any(|s| s.double)
+    });
     for row in &mut tbl.rows {
         for cell in &mut row.cells {
             deduplicate_styled_container_cell_indents(cell);
+            if framed {
+                solve_frame_paragraphs(&mut cell.blocks, ir);
+            } else if let [BlockNode::Paragraph { id, style, .. }] = cell.blocks.as_mut_slice()
+                && let Some(layout) = ir.layout(*id)
+                && layout.fragments.len() >= 3
+                && let Some(lines) = layout.paragraph_lines
+                && !lines.has_tall_inline_object
+                && let (Some(step), Some(size)) =
+                    (lines.uniform_baseline_step_pt, style.resolved_font_size_pt)
+            {
+                // In a continuous multi-page row Word charges both cell
+                // margins at each page edge. Budget for them on full pages.
+                let height = layout
+                    .fragments
+                    .iter()
+                    .map(|f| f.height_pt)
+                    .fold(0.0, f64::max);
+                let count = (height / step).ceil();
+                let borders: f64 = cell
+                    .borders
+                    .top
+                    .iter()
+                    .chain(&cell.borders.bottom)
+                    .map(|edge| edge.thickness_pt)
+                    .sum();
+                let pitch = (height - cell.inset.top - cell.inset.bottom - borders) / count;
+                if pitch >= size * 1.2 && pitch < step {
+                    style.exact_line_height_pt = Some(pitch);
+                }
+            }
         }
+    }
+}
+
+/// Use the measured line grid for explicitly sized text boxes. Relative Word
+/// line spacing varies with the fonts used by each line and accumulates drift
+/// over a long row. Preserve deliberate vertical gaps between the line boxes.
+fn solve_frame_paragraphs(blocks: &mut Vec<BlockNode>, ir: &DocumentIr) {
+    let mut previous = None;
+    for block in blocks.iter_mut() {
+        let prev = previous.take();
+        let BlockNode::Paragraph { id, style, .. } = block else {
+            continue;
+        };
+        let Some(layout) = ir.layout(*id) else {
+            continue;
+        };
+        let (Some(top), Some(lines)) = (style.explicit_top_edge_pt, layout.paragraph_lines) else {
+            continue;
+        };
+        let Some(step) = lines.uniform_baseline_step_pt else {
+            continue;
+        };
+        if lines.has_tall_inline_object
+            || style.resolved_par_leading_pt != Some(0.0)
+            || style.resolved_par_spacing_pt != Some(0.0)
+            || step < style.resolved_font_size_pt.unwrap_or(0.0) * 1.2
+        {
+            continue;
+        }
+        style.exact_line_height_pt = Some(step);
+        if let Some((page, bottom)) = prev
+            && layout
+                .span
+                .start_page_and_top_y()
+                .is_some_and(|(p, _)| p == page)
+        {
+            let gap: f64 = lines.first_baseline_y_pt - top - bottom;
+            if gap > 0.1 {
+                style.space_before_pt = gap;
+            }
+        }
+        previous = layout
+            .span
+            .end_page_and_bottom_y()
+            .map(|(p, _)| (p, lines.last_baseline_y_pt - top + step));
+    }
+
+    let Some((first, last)) = blocks.first().zip(blocks.last()) else {
+        return;
+    };
+    let start = ir
+        .layout(first.node_id())
+        .and_then(|l| l.span.start_page_and_top_y());
+    let end = ir
+        .layout(last.node_id())
+        .and_then(|l| l.span.end_page_and_bottom_y());
+    if !matches!((start, end), (Some((a, _)), Some((b, _))) if b > a) {
+        return;
+    }
+    // A keep-next on the first paragraph can move the entire multi-page row
+    // away from its caption. Later headings retain their own keep-next.
+    if let Some(BlockNode::Paragraph { style, .. }) = blocks.first_mut()
+        && style.exact_line_height_pt.is_some()
+        && style.breakable
+    {
+        style.sticky = false;
+    }
+    // A final empty line used to fill the remainder of the last page must not
+    // generate an otherwise empty continuation page after Word reflows the text.
+    if let [
+        ..,
+        BlockNode::Paragraph { style: text, .. },
+        BlockNode::Paragraph {
+            style: blank,
+            content,
+            bookmark: None,
+            ..
+        },
+    ] = blocks.as_slice()
+        && content.is_empty()
+        && blank.breakable
+        && blank.resolved_font_size_pt.is_none()
+        && let (Some(step), Some(height)) = (text.exact_line_height_pt, blank.line_spacing_pt)
+        && height + blank.space_after_pt <= step + 0.1
+    {
+        blocks.pop();
     }
 }
 
@@ -198,7 +318,7 @@ fn deduplicate_styled_container_cell_indents(cell: &mut TableCellIr) {
     }
 }
 
-/// Lower semantic [`BlockNode::Container`] nodes into Word 1x1 [`TableKindIr::StyledContainer`] tables.
+/// Lower semantic [`BlockNode::Container`] nodes into single-column [`TableKindIr::StyledContainer`] tables.
 pub fn lower_containers_in_blocks(blocks: &mut [BlockNode], fallback_width_pt: f64) {
     for block in blocks.iter_mut() {
         if let BlockNode::Container(_) = block {
@@ -211,7 +331,7 @@ pub fn lower_containers_in_blocks(blocks: &mut [BlockNode], fallback_width_pt: f
 }
 
 /// Merge adjacent lowered 1-column [`TableKindIr::StyledContainer`] tables into a single `<w:tbl>`.
-pub(crate) fn merge_split_styled_containers(blocks: &mut Vec<BlockNode>) {
+pub(crate) fn merge_split_styled_containers(blocks: &mut Vec<BlockNode>, ir: &DocumentIr) {
     let mut i = 1;
     while i < blocks.len() {
         let merge_mode = match (&blocks[i - 1], &blocks[i]) {
@@ -225,13 +345,29 @@ pub(crate) fn merge_split_styled_containers(blocks: &mut Vec<BlockNode>) {
             {
                 let a_last = &a.rows.last().unwrap().cells[0];
                 let b_cell = &b.rows[0].cells[0];
-                if a_last.fill == b_cell.fill && a_last.borders == b_cell.borders {
+                // Equal decoration alone does not imply a split. In particular, never
+                // undo the extractor's decision to keep two different block tags.
+                let loc = |id| ir.origin(id).and_then(|o| o.typst_location);
+                if loc(a.id).is_some()
+                    && loc(a.id) == loc(b.id)
+                    && a_last.fill == b_cell.fill
+                    && a_last.borders == b_cell.borders
+                {
                     Some(true)
                 } else if a.rows.len() == 1
                     && a_last.borders.left == b_cell.borders.left
                     && a_last.borders.right == b_cell.borders.right
                     && a_last.blocks.len() == 1
-                    && matches!(b_cell.blocks.first(), Some(BlockNode::CodeBlock { .. }))
+                    && (matches!(b_cell.blocks.first(), Some(BlockNode::CodeBlock { .. }))
+                        || (a_last.borders.left.is_some()
+                            && a_last.borders.right.is_some()
+                            && a_last.borders.bottom.is_none()
+                            && b_cell.borders.top.is_some()
+                            && a_last.borders.top.as_ref().is_some_and(|s| s.double)
+                            && a_last.borders.top == b_cell.borders.bottom
+                            && a.align == b.align
+                            && (a.left_indent_pt - b.left_indent_pt).abs() < 0.1
+                            && (a.total_width_pt() - b.total_width_pt()).abs() < 0.1))
                 {
                     Some(false)
                 } else {
@@ -252,6 +388,12 @@ pub(crate) fn merge_split_styled_containers(blocks: &mut Vec<BlockNode>) {
             if !append_into_last_row {
                 let mut body_row = b.rows.remove(0);
                 body_row.cells[0].y = 1;
+                let header = &mut a.rows[0].cells[0];
+                if header.borders.bottom.is_none()
+                    && header.borders.top.as_ref().is_some_and(|s| s.double)
+                {
+                    header.borders.bottom = body_row.cells[0].borders.top.clone();
+                }
                 a.rows.push(body_row);
                 a.row_heights_pt.push(0.0);
                 continue;
@@ -336,31 +478,64 @@ fn lower_container_to_table(mut c: ContainerIr, fallback_width_pt: f64) -> Table
         style.sticky = true;
     }
     let width_pt = c.width_pt.unwrap_or(fallback_width_pt).max(36.0);
+    let mut cell = TableCellIr {
+        x: 0,
+        y: 0,
+        colspan: 1,
+        rowspan: 1,
+        fill: c.style.fill,
+        borders: c.style.borders,
+        inset: c.style.inset,
+        halign: c.align,
+        valign: VAlignIr::Top,
+        is_header_cell: false,
+        blocks: Vec::new(),
+    };
+    let row = |cell| TableRowIr {
+        height_pt: None,
+        is_header: false,
+        is_footer: false,
+        cells: vec![cell],
+    };
+    // A divider reaching both side borders belongs on the shared edge of
+    // adjacent rows. A paragraph drawing would start inside the cell padding.
+    let mut rows = Vec::new();
+    let mut body = c.body.into_iter().peekable();
+    while let Some(block) = body.next() {
+        if let BlockNode::HorizontalRule {
+            length_pt,
+            stroke,
+            left_indent_pt,
+            ..
+        } = &block
+            && let (Some(left), Some(right)) = (&cell.borders.left, &cell.borders.right)
+            && left_indent_pt.abs() < 0.1
+            && (width_pt - length_pt).abs() <= left.thickness_pt + right.thickness_pt + 0.1
+            && !cell.blocks.is_empty()
+            && body.peek().is_some()
+        {
+            let blocks = std::mem::take(&mut cell.blocks);
+            let mut prev = cell.clone();
+            prev.blocks = blocks;
+            prev.borders.bottom = Some(stroke.clone());
+            prev.inset.bottom = 0.0;
+            rows.push(row(prev));
+            cell.y = rows.len();
+            cell.borders.top = Some(stroke.clone());
+            cell.inset.top = 0.0;
+        } else {
+            cell.blocks.push(block);
+        }
+    }
+    rows.push(row(cell));
     TableIr {
         id: c.id,
         kind: TableKindIr::StyledContainer,
         cols: vec![TableColTrackIr::Fixed { width_pt }],
-        row_heights_pt: vec![0.0],
+        row_heights_pt: vec![0.0; rows.len()],
         header_rows: 0,
         footer_rows: 0,
-        rows: vec![TableRowIr {
-            height_pt: None,
-            is_header: false,
-            is_footer: false,
-            cells: vec![TableCellIr {
-                x: 0,
-                y: 0,
-                colspan: 1,
-                rowspan: 1,
-                fill: c.style.fill,
-                borders: c.style.borders,
-                inset: c.style.inset,
-                halign: c.align,
-                valign: VAlignIr::Top,
-                is_header_cell: false,
-                blocks: c.body,
-            }],
-        }],
+        rows,
         align: c.align,
         left_indent_pt: c.left_indent_pt,
         summary: None,

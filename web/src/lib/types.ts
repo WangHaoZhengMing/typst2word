@@ -4,7 +4,17 @@ export interface UnsupportedElement {
   source_location: string | null;
 }
 
+export type ConversionQuality = 'complete' | 'approximate' | 'degraded' | 'unsupported' | 'loss';
+
 export interface ConversionReport {
+  output?: {
+    quality: ConversionQuality;
+    tables_count: number;
+    footnotes_count: number;
+    dynamic_tocs_count: number;
+    notes: string[];
+    structural_errors: string[];
+  };
   pages_count: number;
   headings_count: number;
   paragraphs_count: number;

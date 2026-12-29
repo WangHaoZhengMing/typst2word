@@ -117,13 +117,14 @@ impl<'a> GridView<'a> {
         self.row_gutters_pt.get(y).copied().unwrap_or(0.0)
     }
 
-    pub(super) fn header_row_count(&self) -> usize {
-        self.grid
-            .headers
-            .iter()
-            .map(|h| h.range.end / self.factor)
-            .max()
-            .unwrap_or(0)
+    /// Distinguish actual header ranges from data between two header groups.
+    pub(super) fn header_at(&self, y: usize) -> Option<bool> {
+        let raw_y = y * self.factor;
+        let headers = &self.grid.headers;
+        headers
+            .get(headers.partition_point(|h| h.range.end <= raw_y))
+            .filter(|h| h.range.contains(&raw_y))
+            .map(|h| h.repeated && !h.short_lived)
     }
 
     pub(super) fn footer_row_range(&self) -> Option<Range<usize>> {

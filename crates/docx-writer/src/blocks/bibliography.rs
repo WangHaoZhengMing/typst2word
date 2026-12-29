@@ -43,6 +43,10 @@ impl<'a> DocxWriter<'a> {
                 out,
                 r#"<w:p><w:pPr><w:ind w:left="480" w:hanging="480"/><w:spacing w:before="{before}" w:after="80"/></w:pPr>"#,
             );
+            let bookmark = entry
+                .bookmark
+                .as_deref()
+                .map(|bm| self.emit_bookmark_start(bm, out));
             if let Some(prefix) = &entry.prefix {
                 let _ = write!(
                     out,
@@ -51,6 +55,9 @@ impl<'a> DocxWriter<'a> {
                 );
             }
             self.render_inlines(&entry.content, out);
+            if let Some(id) = bookmark {
+                Self::emit_bookmark_end(id, out);
+            }
             out.push_str("</w:p>");
         }
     }

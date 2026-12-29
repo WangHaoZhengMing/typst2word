@@ -155,9 +155,48 @@ impl Default for PageSetupIr {
     }
 }
 
+/// The most consequential finding from conversion and structural checks.
+/// "Complete" means no known issues were detected, not a visual guarantee.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConversionQuality {
+    #[default]
+    Complete,
+    Approximate,
+    Degraded,
+    Unsupported,
+    Loss,
+}
+
+impl ConversionQuality {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Complete => "未检测到转换问题",
+            Self::Approximate => "近似转换",
+            Self::Degraded => "功能降级",
+            Self::Unsupported => "含不支持的元素",
+            Self::Loss => "检测到内容或结构缺失",
+        }
+    }
+}
+
+/// Actual contents of the serialized Word package, separate from source counts.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WordOutputReport {
+    pub quality: ConversionQuality,
+    pub tables_count: usize,
+    pub footnotes_count: usize,
+    pub dynamic_tocs_count: usize,
+    pub notes: Vec<String>,
+    pub structural_errors: Vec<String>,
+}
+
 /// Summary report of extracted elements and warnings during conversion.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConversionReport {
+    /// Present only after DOCX export. Preview and extraction retain source semantics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<WordOutputReport>,
     pub pages_count: usize,
     pub headings_count: usize,
     pub paragraphs_count: usize,
