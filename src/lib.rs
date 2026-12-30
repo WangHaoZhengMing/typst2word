@@ -458,11 +458,30 @@ $ #text(font: "Libertinus Serif")[same] + #text(font: "DejaVu Sans Mono")[same]
         );
     }
 
+    // Font fallback can split a single label across several w:t runs on CI.
+    // Keep every layout assertion scoped to the shape with the full label.
+    fn shape_for_label<'a>(xml: &'a str, label: &str) -> &'a str {
+        let doc = roxmltree::Document::parse(xml).unwrap();
+        let shape = doc
+            .descendants()
+            .filter(|n| n.tag_name().name() == "wsp")
+            .find(|shape| {
+                let text: String = shape
+                    .descendants()
+                    .filter(|n| n.tag_name().name() == "t")
+                    .filter_map(|n| n.text())
+                    .collect();
+                text == label
+            })
+            .unwrap_or_else(|| panic!("expected shape containing {label}"));
+        &xml[shape.range()]
+    }
+
     #[test]
     fn placed_borderless_single_line_textboxes_use_nowrap_spautofit_to_prevent_cjk_wrapping() {
         let source = r#"
 #set page(width: 595.3pt, height: 841.9pt, margin: 0pt)
-#set text(font: ("Times New Roman", "SimSun"), size: 16pt, lang: "zh", top-edge: "baseline", bottom-edge: "baseline")
+#set text(font: ("Times New Roman", "SimSun", "Hiragino Sans GB"), size: 16pt, lang: "zh", top-edge: "baseline", bottom-edge: "baseline")
 #set par(leading: 0pt, spacing: 0pt, first-line-indent: 0pt)
 #place(top + left, dx: 110.88pt, dy: 383.76pt, box([课程名称：]))
 #place(top + left, dx: 110.88pt, dy: 417.84pt, box([指导教师（校外）：]))
@@ -484,10 +503,7 @@ $ #text(font: "Libertinus Serif")[same] + #text(font: "DejaVu Sans Mono")[same]
         .expect("read word/document.xml");
 
         for label in ["课程名称：", "指导教师（校外）：", "信息科学与工程学院"] {
-            let wsp = doc_xml
-                .split("<wps:wsp>")
-                .find(|seg| seg.contains(label))
-                .unwrap_or_else(|| panic!("expected textbox containing {label}"));
+            let wsp = shape_for_label(&doc_xml, label);
             assert!(
                 wsp.contains(r#"wrap="none""#) && wsp.contains("<a:spAutoFit/>"),
                 "borderless single-line placed label '{label}' must use wrap=\"none\" + <a:spAutoFit/>, got: {wsp}"
@@ -499,7 +515,7 @@ $ #text(font: "Libertinus Serif")[same] + #text(font: "DejaVu Sans Mono")[same]
     fn vector_canvas_aligned_box_labels_preserve_center_and_horizon_alignment() {
         let source = r##"
 #set page(paper: "a4", margin: 72pt)
-#set text(font: ("Times New Roman", "SimSun"), size: 10.5pt)
+#set text(font: ("Times New Roman", "SimSun", "Hiragino Sans GB"), size: 10.5pt)
 #block(width: 408pt, height: 141pt, {
   place(top + left, dx: 2pt, dy: 4pt, rect(width: 87.5pt, height: 30pt, radius: 2pt, fill: rgb("#edf3f7"), stroke: 0.65pt + rgb("#24363d")))
   place(top + left, dx: 2pt, dy: 4pt, block(width: 87.5pt, height: 30pt, inset: 0pt, align(center + horizon, [离线回放])))
@@ -524,10 +540,7 @@ $ #text(font: "Libertinus Serif")[same] + #text(font: "DejaVu Sans Mono")[same]
         .expect("read word/document.xml");
 
         for label in ["离线回放", "遇到误拦，暂停扩大范围并保留样例"] {
-            let wsp = doc_xml
-                .split("<wps:wsp>")
-                .find(|seg| seg.contains(label))
-                .unwrap_or_else(|| panic!("expected CeTZ label containing {label}"));
+            let wsp = shape_for_label(&doc_xml, label);
             assert!(
                 wsp.contains(r#"<w:jc w:val="center"/>"#),
                 "centered canvas label '{label}' must emit <w:jc w:val=\"center\"/>, got: {wsp}"
