@@ -48,7 +48,7 @@ const docxBytes: Uint8Array = convert_typst_to_docx('= Hello\n\n$E = m c^2$');
 
 ## 2. Minimalist Web Converter (`web/`)
 
-Deployed automatically to GitHub Pages via `.github/workflows/pages.yml` (`https://wanghaozhengming.github.io/typst2word/`).
+Deployed automatically to GitHub Pages via `.github/workflows/pages.yml` (`https://word.kernwerk.company/`).
 
 ### Architecture
 

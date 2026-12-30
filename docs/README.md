@@ -18,5 +18,5 @@ This directory contains the formal technical documentation for **`typst2word`**,
 ## Quick Links
 
 - **Repository Root**: [README.md](../README.md)
-- **Web Converter (WASM)**: [wanghaozhengming.github.io/typst2word](https://wanghaozhengming.github.io/typst2word/)
+- **Web Converter (WASM)**: [word.kernwerk.company](https://word.kernwerk.company/)
 - **Prebuilt Releases**: [GitHub Releases](https://github.com/WangHaoZhengMing/typst2word/releases)

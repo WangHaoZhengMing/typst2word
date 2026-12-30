@@ -4,9 +4,9 @@
 
 Unlike pure syntax-tree converters (which cannot evaluate Typst scripting, `#show` rules, counters, or packages like CeTZ) or PDF-to-Word tools (which flatten everything into floating text boxes and raster images), `typst2word` embeds the full **Typst 0.15** compiler and lowers documents into **native, editable WordprocessingML, Office MathML (OMML), and DrawingML** constructs—calibrating Word's line-box metrics, paragraph spacing, and line-breaking behavior against Typst's laid-out reference geometry.
 
-> **Try Online (WebAssembly Converter)**: [**wanghaozhengming.github.io/typst2word**](https://wanghaozhengming.github.io/typst2word/) — convert `.typ` files, `.zip` project archives, or pasted snippets directly to `.docx` locally in your browser (zero server upload, supports subset/full font embedding, Local Font Access API on Chromium, and OpenXML inspection).
+> **Try Online (WebAssembly Converter)**: [**word.kernwerk.company**](https://word.kernwerk.company/) — convert `.typ` files, `.zip` project archives, or pasted snippets directly to `.docx` locally in your browser (zero server upload, supports subset/full font embedding, Local Font Access API on Chromium, and OpenXML inspection).
 >
-> [English quick start](https://wanghaozhengming.github.io/typst2word/en/) · [Typst 公式转 Word 教程（含源文件、PDF 和可编辑 DOCX）](https://wanghaozhengming.github.io/typst2word/guides/typst-math-to-word/)
+> [English quick start](https://word.kernwerk.company/en/) · [Typst 公式转 Word 教程（含源文件、PDF 和可编辑 DOCX）](https://word.kernwerk.company/guides/typst-math-to-word/)
 >
 > **Documentation**: See [`docs/`](./docs/README.md) for the complete technical reference ([CLI & Library](./docs/cli-and-library.md), [Architecture](./docs/architecture.md), [IR Specification](./docs/ir-specification.md), [Fonts & Embedding](./docs/fonts-and-embedding.md), [Layout Calibration](./docs/layout-calibration.md), [Feature Matrix](./docs/feature-matrix.md), [WebAssembly & Web](./docs/wasm-and-web.md), [Testing & Visual Parity](./docs/testing-and-visual-parity.md)).
 
