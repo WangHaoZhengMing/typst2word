@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { languages, locale, reportText, setLocale, t } from './lib/i18n';
   import { onDestroy, onMount, untrack } from 'svelte';
   import JSZip from 'jszip';
   import { TypstWordWorkerClient } from './lib/worker-client';
@@ -11,7 +12,6 @@
   } from './lib/local-fonts';
   import XRayInspector from './lib/components/XRayInspector.svelte';
   import type {
-    ConversionQuality,
     ConversionReport,
     EnginePhase,
     FontEmbedMode,
@@ -40,13 +40,7 @@
   const FONT_EXTS = new Set(['ttf', 'otf', 'ttc', 'otc']);
 
   type InputMode = 'upload' | 'paste';
-  const qualityLabels: Record<ConversionQuality, string> = {
-    complete: '未检测到转换问题',
-    approximate: '近似转换',
-    degraded: '功能降级',
-    unsupported: '含不支持的元素',
-    loss: '检测到内容或结构缺失',
-  };
+
 
   interface ConversionResult {
     docxBytes: Uint8Array;
@@ -74,7 +68,7 @@
   // Engine state
   let client: TypstWordWorkerClient | null = null;
   let enginePhase = $state<EnginePhase>('booting');
-  let engineMessage = $state('正在加载引擎…');
+  let loadingFonts = $state(false);
   let bootProgress = $state<number | null>(null);
   let fonts = $state<FontFamilyDto[]>([]);
   let packages = $state<string[]>([]);
@@ -133,7 +127,6 @@
     if (untrack(() => enginePhase === 'error' && !engineFailed)) {
       errorMessage = null;
       enginePhase = 'ready';
-      engineMessage = '就绪';
     }
   });
 
@@ -258,7 +251,7 @@
             }
           }
         } catch (err) {
-          errorMessage = `解压 ${file.name} 失败：${err instanceof Error ? err.message : String(err)}`;
+          errorMessage = $t('unzip') + ' · ' + file.name + ' · ' + String(err);
         }
         continue;
       }
@@ -283,7 +276,7 @@
         const res = await client.addFonts(fontUploads);
         fonts = res.fonts;
       } catch (err) {
-        errorMessage = `字体加载失败：${err instanceof Error ? err.message : String(err)}`;
+        errorMessage = $t('fontError') + ' · ' + String(err);
       }
     }
 
@@ -377,19 +370,20 @@
         const typTexts = ws.files
           .filter((f) => f.path.toLowerCase().endsWith('.typ') && f.text !== null)
           .map((f) => f.text as string);
-        engineMessage = '正在匹配本机字体…';
+        loadingFonts = true;
         const matched = await loadMatchingLocalFonts(
           localFontCatalog,
           typTexts,
           loadedLocalFaceKeys,
         );
         if (matched.entries.length > 0) {
-          engineMessage = `正在载入本机字体 (${matched.matchedFamilies.slice(0, 3).join(', ')})…`;
+
           const fontRes = await engine.addFonts(matched.entries);
           fonts = fontRes.fonts;
         }
       }
       if (version !== revision || engine !== client) return;
+      loadingFonts = false;
       const out = await engine.exportDocx(ws, version.embedMode);
       if (version !== revision || engine !== client) return;
       if (out.fonts.length > 0) fonts = out.fonts;
@@ -402,17 +396,15 @@
         embedMode: version.embedMode,
       };
       enginePhase = 'ready';
-      engineMessage = '就绪';
     } catch (err) {
       if (version !== revision || engine !== client || engineFailed) return;
       errorMessage = err instanceof Error ? err.message : String(err);
       enginePhase = 'error';
-      engineMessage = '转换失败';
     } finally {
       if (version !== revision && engine === client && !engineFailed) {
         enginePhase = 'ready';
-        engineMessage = '就绪';
       }
+      loadingFonts = false;
       converting = false;
     }
   }
@@ -529,15 +521,15 @@
 
   function buildMetricChips(report: ConversionReport): Array<{ label: string; value: number }> {
     const items: Array<{ label: string; value: number }> = [
-      { label: '源文档页数', value: report.pages_count },
-      { label: '标题', value: report.headings_count },
-      { label: 'OMML 公式', value: report.equations_count },
-      { label: 'Word 表格', value: report.output?.tables_count ?? report.tables_count },
-      { label: '动态目录', value: report.output?.dynamic_tocs_count ?? 0 },
-      { label: '矢量图', value: report.shapes_count + report.cetz_canvases_count },
-      { label: '代码块', value: report.code_blocks_count },
-      { label: '图片', value: report.images_count },
-      { label: '脚注', value: report.output?.footnotes_count ?? report.footnotes_count },
+      { label: $t('pages'), value: report.pages_count },
+      { label: $t('headings'), value: report.headings_count },
+      { label: $t('math'), value: report.equations_count },
+      { label: $t('tables'), value: report.output?.tables_count ?? report.tables_count },
+      { label: $t('toc'), value: report.output?.dynamic_tocs_count ?? 0 },
+      { label: $t('vectors'), value: report.shapes_count + report.cetz_canvases_count },
+      { label: $t('code'), value: report.code_blocks_count },
+      { label: $t('images'), value: report.images_count },
+      { label: $t('notes'), value: report.output?.footnotes_count ?? report.footnotes_count },
     ];
     return items.filter((item) => item.value > 0);
   }
@@ -560,7 +552,6 @@
   function engineFailure(error: Error) {
     engineFailed = true;
     enginePhase = 'error';
-    engineMessage = '转换引擎已停止';
     resetOutput();
     errorMessage = error.message;
   }
@@ -573,7 +564,6 @@
     engineFailed = false;
     errorMessage = null;
     enginePhase = 'booting';
-    engineMessage = '正在加载引擎…';
     bootProgress = null;
     try {
       client = new TypstWordWorkerClient({
@@ -582,12 +572,10 @@
           fonts = f;
           packages = p;
           enginePhase = 'ready';
-          engineMessage = '就绪';
           bootProgress = 100;
         },
-        onStatus: (phase, message, progress) => {
+        onStatus: (phase, _message, progress) => {
           enginePhase = phase;
-          engineMessage = message;
           if (phase === 'booting' && typeof progress === 'number') {
             bootProgress = progress;
           }
@@ -646,7 +634,7 @@
         <polyline points="17 8 12 3 7 8" />
         <line x1="12" y1="3" x2="12" y2="15" />
       </svg>
-      <span>松开以导入 .typ、.zip 工程包、图片或字体</span>
+      <span>{$t('release')}</span>
     </div>
   </div>
 {/if}
@@ -665,25 +653,31 @@
         <span class="status-dot"></span>
         {#if enginePhase === 'booting'}
           {#if bootProgress !== null}
-            加载引擎 {bootProgress}%
+            {$t('loading')} {bootProgress}%
           {:else}
-            正在加载引擎…
+            {$t('loading')}
           {/if}
         {:else if enginePhase === 'error'}
-          引擎异常
+          {$t('engineError')}
         {:else}
-          本地 WASM
+          {$t('wasm')}
         {/if}
       </span>
     </div>
 
     <div class="topbar-actions">
+      <select class="language" aria-label={$t('language')} title={$t('language')}
+        value={$locale} onchange={(event) => setLocale(event.currentTarget.value)}>
+        {#each Object.entries(languages) as [code, name]}
+          <option value={code} lang={code}>{name}</option>
+        {/each}
+      </select>
       <button
         type="button"
         class="icon-btn"
         onclick={toggleTheme}
-        title={theme === 'dark' ? '切换浅色模式' : '切换深色模式'}
-        aria-label="切换主题"
+        title={theme === 'dark' ? $t('light') : $t('dark')}
+        aria-label={$t('theme')}
       >
         {#if theme === 'dark'}
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -701,8 +695,8 @@
         href="https://github.com/WangHaoZhengMing/typst2word"
         target="_blank"
         rel="noreferrer"
-        title="GitHub 仓库"
-        aria-label="GitHub 仓库"
+        title={$t('repo')}
+        aria-label={$t('repo')}
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
           <path
@@ -715,17 +709,17 @@
 
   <main class="container">
     <section class="hero">
-      <h1>Typst 转 Word</h1>
-      <p>将 .typ 文件或 ZIP 工程包转换为可编辑的 Word 文档（.docx）。文件在浏览器本地处理。</p>
-      <nav class="guide-links" aria-label="转换帮助">
-        <a href="./guides/typst-math-to-word/">如何保留可编辑公式 · 附示例</a>
-        <a href="./en/" lang="en" hreflang="en">English</a>
+      <h1>{$t('title')}</h1>
+      <p>{$t('intro')}</p>
+      <nav class="guide-links" aria-label={$t('help')}>
+        <a href={$locale.startsWith('zh') ? './guides/typst-math-to-word/' : './en/'}>{$t('guide')}</a>
+
       </nav>
     </section>
 
     <section class="card converter-card">
       <div class="card-head">
-        <div class="segmented" role="tablist" aria-label="输入方式">
+        <div class="segmented" role="tablist" aria-label={$t('input')}>
           <button
             type="button"
             role="tab"
@@ -736,7 +730,7 @@
               errorMessage = null;
             }}
           >
-            上传文件
+            {$t('upload')}
           </button>
           <button
             type="button"
@@ -748,12 +742,12 @@
               errorMessage = null;
             }}
           >
-            粘贴代码
+            {$t('paste')}
           </button>
         </div>
 
         <button type="button" class="ghost-link" onclick={loadShowcasePreset}>
-          载入示例
+          {$t('example')}
         </button>
       </div>
 
@@ -772,19 +766,19 @@
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
-              <div class="dropzone-title">拖放 .typ 文件或 .zip 工程包到此处，或点击选择</div>
-              <div class="dropzone-sub">支持同时附加图片（PNG / JPG / SVG）与自定义字体（TTF / OTF / TTC）</div>
+              <div class="dropzone-title">{$t('drop')}</div>
+              <div class="dropzone-sub">{$t('extras')}</div>
             </button>
           {:else}
             <div class="file-list-box">
               <div class="file-list-header">
-                <span>已载入 {files.length} 个文件</span>
+                <span>{$t('files', files.length)}</span>
                 <div class="file-list-actions">
                   <button type="button" class="ghost-link" onclick={() => fileInputEl?.click()}>
-                    + 添加文件 / 字体
+                    {$t('addFiles')}
                   </button>
                   <button type="button" class="ghost-link muted" onclick={clearFiles}>
-                    清空
+                    {$t('clear')}
                   </button>
                 </div>
               </div>
@@ -802,7 +796,7 @@
                     </div>
                     <div class="file-row-right">
                       {#if isTyp && isEntry}
-                        <span class="entry-tag">入口</span>
+                        <span class="entry-tag">{$t('entry')}</span>
                       {:else if isTyp}
                         <button
                           type="button"
@@ -811,14 +805,14 @@
                             mainPath = file.path;
                           }}
                         >
-                          设为入口
+                          {$t('setEntry')}
                         </button>
                       {/if}
                       <button
                         type="button"
                         class="remove-btn"
                         onclick={() => removeFile(file.path)}
-                        aria-label={`移除 ${file.path}`}
+                        aria-label={$t('remove', file.path)}
                       >
                         ×
                       </button>
@@ -828,7 +822,7 @@
               </ul>
               {#if typFiles.length === 0}
                 <div class="inline-hint warn">
-                  尚未包含 `.typ` 入口文件，请继续添加 `.typ` 文件。
+                  {$t('missing')}
                 </div>
               {/if}
             </div>
@@ -836,7 +830,7 @@
         {:else}
           <div class="paste-box">
             <div class="paste-meta">
-              <label for="paste-filename">文件名</label>
+              <label for="paste-filename">{$t('filename')}</label>
               <input
                 id="paste-filename"
                 type="text"
@@ -848,7 +842,7 @@
               class="paste-textarea"
               bind:value={pasteSource}
               spellcheck="false"
-              placeholder={'= 示例标题\n\n在此粘贴 Typst 代码，支持数学公式 $E = m c^2$、表格与 CeTZ 图形…'}
+              placeholder={'= ' + $t('sample') + '\n\n' + $t('hint') + ' … $E = m c^2$'}
             ></textarea>
           </div>
         {/if}
@@ -856,17 +850,17 @@
 
       <div class="options-bar">
         <div class="option-group">
-          <span class="option-label">字体嵌入</span>
-          <div class="segmented small" role="radiogroup" aria-label="字体嵌入模式">
+          <span class="option-label">{$t('embed')}</span>
+          <div class="segmented small" role="radiogroup" aria-label={$t('embed')}>
             <button
               type="button"
               role="radio"
               aria-checked={embedMode === 'subset'}
               class:active={embedMode === 'subset'}
               onclick={() => (embedMode = 'subset')}
-              title="仅嵌入文档实际使用的字符，体积小（推荐）"
+              title={$t('subsetTip')}
             >
-              子集
+              {$t('subset')}
             </button>
             <button
               type="button"
@@ -874,9 +868,9 @@
               aria-checked={embedMode === 'full'}
               class:active={embedMode === 'full'}
               onclick={() => (embedMode = 'full')}
-              title="嵌入完整字体文件，Word 中任意编辑不回退"
+              title={$t('fullTip')}
             >
-              完整
+              {$t('full')}
             </button>
             <button
               type="button"
@@ -884,9 +878,9 @@
               aria-checked={embedMode === 'none'}
               class:active={embedMode === 'none'}
               onclick={() => (embedMode = 'none')}
-              title="不嵌入字体，生成最小体积 .docx"
+              title={$t('noneTip')}
             >
-              不嵌入
+              {$t('none')}
             </button>
           </div>
         </div>
@@ -899,18 +893,18 @@
               class:granted={localFontState === 'granted'}
               onclick={() => authorizeLocalFonts(false)}
               title={localFontState === 'granted'
-                ? `已授权 ${localFontCatalog.length} 个本机字体，转换时自动按需加载`
-                : '授权读取本机已安装字体（转换时仅按需加载文档用到的字体）'}
+                ? $t('allowed') + ' (' + localFontCatalog.length + ') · ' + $t('needed')
+                : $t('permit') + ' · ' + $t('needed')}
             >
               {#if localFontState === 'granted'}
                 <span class="lf-dot"></span>
-                <span>本机字体 ({localFontCatalog.length})</span>
+                <span>{$t('allowed')} ({localFontCatalog.length})</span>
               {:else if localFontState === 'requesting'}
-                <span>授权中…</span>
+                <span>{$t('ask')}</span>
               {:else if localFontState === 'denied'}
-                <span>本机字体未授权</span>
+                <span>{$t('denied')}</span>
               {:else}
-                <span>使用本机字体</span>
+                <span>{$t('local')}</span>
               {/if}
             </button>
           {/if}
@@ -921,7 +915,7 @@
             class:open={showAdvanced}
             onclick={() => (showAdvanced = !showAdvanced)}
           >
-            <span>高级选项</span>
+            <span>{$t('advanced')}</span>
             {#if advancedBadgeCount > 0}
               <span class="mini-badge">{advancedBadgeCount}</span>
             {/if}
@@ -944,8 +938,8 @@
         <div class="advanced-panel">
           <div class="adv-row">
             <div class="adv-title">
-              <span>自定义字体</span>
-              <span class="adv-meta">当前已载入 {fonts.length} 个字体族</span>
+              <span>{$t('custom')}</span>
+              <span class="adv-meta">{$t('families', fonts.length)}</span>
             </div>
             <div class="adv-controls">
               {#if localFontsSupported}
@@ -955,30 +949,30 @@
                   onclick={() => authorizeLocalFonts(false)}
                 >
                   {localFontState === 'granted'
-                    ? `已授权本机字体 (${localFontCatalog.length})`
-                    : '授权读取本机字体'}
+                    ? $t('allowed') + ' (' + localFontCatalog.length + ')'
+                    : $t('permit')}
                 </button>
               {/if}
               <button type="button" class="secondary-btn" onclick={() => fontInputEl?.click()}>
-                上传 .ttf / .otf / .ttc
+                {$t('fontUpload')}
               </button>
               {#if !hasCloudCjk}
                 <button type="button" class="secondary-btn" onclick={() => importResources(handleLoadCloudCjk)}>
-                  加载思源宋体
+                  {$t('cjk')}
                 </button>
               {/if}
             </div>
             {#if !localFontsSupported}
               <div class="adv-meta">
-                当前浏览器不支持自动读取本机字体（Chrome / Edge 支持），可手动上传字体文件。
+                {$t('noAccess')}
               </div>
             {/if}
           </div>
 
           <div class="adv-row">
             <div class="adv-title">
-              <span>模板变量 (sys.inputs)</span>
-              <span class="adv-meta">供 Typst 通过 sys.inputs 读取</span>
+              <span>{$t('variables')} (sys.inputs)</span>
+              <span class="adv-meta">{$t('inputs')}</span>
             </div>
             <div class="kv-form">
               <input type="text" bind:value={newInputKey} placeholder="key" />
@@ -988,14 +982,14 @@
                 placeholder="value"
                 onkeydown={(e) => e.key === 'Enter' && addSysInput()}
               />
-              <button type="button" class="secondary-btn" onclick={addSysInput}>添加</button>
+              <button type="button" class="secondary-btn" onclick={addSysInput}>{$t('add')}</button>
             </div>
             {#if Object.keys(sysInputs).length > 0}
               <div class="kv-tags">
                 {#each Object.entries(sysInputs) as [k, v]}
                   <span class="kv-tag">
                     <code>{k}={v}</code>
-                    <button type="button" onclick={() => removeSysInput(k)} aria-label={`移除 ${k}`}>
+                    <button type="button" onclick={() => removeSysInput(k)} aria-label={$t('remove', k)}>
                       ×
                     </button>
                   </span>
@@ -1007,7 +1001,7 @@
           {#if packages.length > 0}
             <div class="adv-row">
               <div class="adv-title">
-                <span>已缓存 @preview 包</span>
+                <span>{$t('cache')}</span>
               </div>
               <div class="kv-tags">
                 {#each packages as pkg}
@@ -1029,15 +1023,15 @@
         >
           {#if converting}
             <span class="spinner"></span>
-            <span>{engineMessage || '正在转换…'}</span>
+            <span>{loadingFonts || enginePhase === 'loading-font' ? $t('fonts') : enginePhase === 'fetching-package' ? $t('fetch') : $t('busy')}</span>
           {:else if enginePhase === 'booting'}
             <span class="spinner"></span>
-            <span>{engineMessage || '正在初始化 WASM 引擎…'}</span>
+            <span>{$t('loading')} {bootProgress === null ? '' : bootProgress + '%'}</span>
             {#if bootProgress !== null}
               <span class="btn-progress" style={`width: ${bootProgress}%`}></span>
             {/if}
           {:else}
-            <span>转换为 .docx</span>
+            <span>{$t('convert')}</span>
           {/if}
         </button>
       </div>
@@ -1045,11 +1039,11 @@
 
     {#if errorMessage || engineFailed}
       <section class="alert alert-danger" role="alert">
-        <div class="alert-title">{engineFailed ? '转换引擎已停止' : '转换失败'}</div>
-        <pre class="alert-pre">{errorMessage ?? '请重新启动引擎。'}</pre>
+        <div class="alert-title">{engineFailed ? $t('stopped') : $t('failed')}</div>
+        <pre class="alert-pre">{$reportText(errorMessage ?? $t('restart'))}</pre>
         {#if engineFailed}
-          <p>输入内容已保留。重启后请重新加载手动上传的字体。</p>
-          <button type="button" class="secondary-btn" onclick={startEngine}>重启引擎</button>
+          <p>{$t('restartHint')}</p>
+          <button type="button" class="secondary-btn" onclick={startEngine}>{$t('restart')}</button>
         {/if}
       </section>
     {/if}
@@ -1077,7 +1071,7 @@
               <div class="result-sub">
                 {formatBytes(result.docxBytes.byteLength)} · {result.elapsedMs} ms
                 {#if result.report.output}
-                  · {qualityLabels[result.report.output.quality]}
+                  · {$t(result.report.output.quality)}
                 {/if}
               </div>
             </div>
@@ -1089,7 +1083,7 @@
               <polyline points="7 10 12 15 17 10" />
               <line x1="12" y1="15" x2="12" y2="3" />
             </svg>
-            <span>下载 .docx</span>
+            <span>{$t('download')}</span>
           </button>
         </div>
 
@@ -1107,7 +1101,7 @@
         {#if embedNotes.length > 0}
           <div class="note-list info">
             {#each embedNotes as note}
-              <div class="note-item">{note}</div>
+              <div class="note-item">{$reportText(note)}</div>
             {/each}
           </div>
         {/if}
@@ -1115,7 +1109,7 @@
         {#if warnings.length > 0}
           <div class="note-list warn">
             {#each warnings as w}
-              <div class="note-item">{w}</div>
+              <div class="note-item">{$reportText(w)}</div>
             {/each}
             {#if (result.report.font_fallback_warnings?.length ?? 0) > 0}
               <div class="inline-actions-row">
@@ -1125,7 +1119,7 @@
                     class="inline-action"
                     onclick={() => authorizeLocalFonts(true)}
                   >
-                    授权读取本机字体并重新转换 →
+                    {$t('retry')} →
                   </button>
                 {/if}
                 <button
@@ -1133,7 +1127,7 @@
                   class="inline-action"
                   onclick={() => fontInputEl?.click()}
                 >
-                  手动上传字体 (.ttf / .otf) →
+                  {$t('manual')} (.ttf / .otf) →
                 </button>
               </div>
             {/if}
@@ -1143,14 +1137,14 @@
         {#if result.report.unsupported_elements.length > 0}
           <div class="note-list warn">
             <div class="note-item">
-              包含 {result.report.unsupported_elements.length} 处不支持的元素（已在文档中保留占位标记）
+              {$t('unsupported')} · {result.report.unsupported_elements.length}
             </div>
           </div>
         {/if}
 
         <div class="result-foot">
           <button type="button" class="ghost-link" onclick={openXRayModal}>
-            检视 OpenXML 包结构 →
+            {$t('inspect')} →
           </button>
         </div>
       </section>
@@ -1158,14 +1152,14 @@
   </main>
 
   <footer class="footer">
-    <span>Typst 0.15 · 纯本地 WebAssembly</span>
+    <span>Typst 0.15 · {$t('localOnly')}</span>
     <span class="dot">·</span>
     <a
       href="https://github.com/WangHaoZhengMing/typst2word/releases"
       target="_blank"
       rel="noreferrer"
     >
-      下载桌面 CLI 版本
+      {$t('cli')}
     </a>
   </footer>
 </div>
@@ -1178,14 +1172,14 @@
       if (e.target === e.currentTarget) showXRay = false;
     }}
   >
-    <div class="modal" role="dialog" aria-modal="true" aria-label="OpenXML 包结构">
+    <div class="modal" role="dialog" aria-modal="true" aria-label={$t('package')}>
       <div class="modal-head">
-        <span>OpenXML 包结构</span>
+        <span>{$t('package')}</span>
         <button
           type="button"
           class="icon-btn"
           onclick={() => (showXRay = false)}
-          aria-label="关闭"
+          aria-label={$t('close')}
         >
           ×
         </button>
@@ -1211,6 +1205,28 @@
     display: flex;
     flex-direction: column;
     padding: 0 20px;
+  }
+
+  .language {
+    color: var(--text);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 5px 7px;
+    font: inherit;
+    font-size: 13px;
+    cursor: pointer;
+  }
+
+  .card-head, .segmented, .option-group, .options-right, .adv-title, .file-list-actions, .result-head, .footer {
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  @media (max-width: 520px) {
+    .brand .status-pill, .brand .brand-mark { display: none; }
+    .topbar .topbar-actions { gap: 2px; }
+    .card-head .segmented button { padding: 5px 7px; }
   }
 
   .topbar {

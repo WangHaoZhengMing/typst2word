@@ -20,7 +20,7 @@ after(async () => {
 });
 
 async function studio(t, fake = false) {
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'zh-CN' });
   t.after(() => page.close());
   page.setDefaultTimeout(15000);
   if (fake) {
@@ -151,4 +151,29 @@ test('both worker error events reject every pending call and all later calls', a
     return statuses;
   });
   assert.deepEqual(results, Array(6).fill('rejected'));
+});
+
+test('language switching keeps input and export, remembers the choice and handles regional tags', async (t) => {
+  const { page, source, convert, download } = await studio(t, true);
+  const select = page.locator('select.language');
+  const original = await source.inputValue();
+  await convert.click();
+  await download.waitFor();
+  const titles = new Set();
+  await page.setViewportSize({ width: 375, height: 800 });
+  for (const lang of ['zh-CN', 'en', 'de', 'ja', 'es', 'ko', 'zh-TW', 'fr']) {
+    await select.selectOption(lang);
+    assert.equal(await page.locator('html').getAttribute('lang'), lang);
+    titles.add(await page.locator('h1').innerText());
+    assert.equal(await source.inputValue(), original);
+    assert.ok(await download.isVisible());
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), lang);
+  }
+  assert.equal(titles.size, 8);
+  await page.reload();
+  assert.equal(await select.inputValue(), 'fr');
+  await page.goto(server.resolvedUrls.local[0] + '?lang=zh-HK');
+  assert.equal(await select.inputValue(), 'zh-TW');
+  await page.goto(server.resolvedUrls.local[0] + '?lang=jp');
+  assert.equal(await select.inputValue(), 'ja');
 });

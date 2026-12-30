@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t, reportText } from '../i18n';
   import type { OpenXmlPackageDto } from '../types';
 
   interface Props {
@@ -32,18 +33,18 @@
     }
   });
 
-  const filterPresets = [
-    { label: '全部源码', query: '' },
-    { label: 'OMML 公式', query: '<m:oMath' },
-    { label: 'DrawingML 图形', query: '<wps:wsp' },
-    { label: 'CeTZ 组合图', query: '<wpg:wgp' },
-    { label: '表格结构', query: '<w:tbl' },
-    { label: '行距与字距补偿', query: '<w:spacing' },
-  ];
+  const filterPresets = $derived([
+    { label: $t('all'), query: '' },
+    { label: $t('math'), query: '<m:oMath' },
+    { label: $t('shapes'), query: '<wps:wsp' },
+    { label: $t('groups'), query: '<wpg:wgp' },
+    { label: $t('structure'), query: '<w:tbl' },
+    { label: $t('spacing'), query: '<w:spacing' },
+  ]);
 
   const activeContent = $derived.by(() => {
     if (selectedTarget === '__ir__') {
-      return irJson ?? '// 正在加载 DocumentIr JSON…';
+      return irJson ?? '// DocumentIr JSON…';
     }
     const found = openXmlPkg?.files.find((f) => f.path === selectedTarget);
     if (found) return found.xml;
@@ -78,9 +79,9 @@
     }
 
     if (matchedSnippets.length === 0) {
-      return `// 在 ${selectedTarget} 中未匹配到 "${q}"`;
+      return '// ' + selectedTarget + ' · ' + $t('matches') + ' 0 · ' + q;
     }
-    return `// 共匹配 ${matchedSnippets.length} 处 "${q}" 上下文片段：\n\n` + matchedSnippets.join('\n\n  ⋯⋯⋯\n\n');
+    return '// ' + $t('matches') + ' ' + matchedSnippets.length + ' · "' + q + '"\n\n' + matchedSnippets.join('\n\n  ⋯⋯⋯\n\n');
   });
 
   async function copySource() {
@@ -135,9 +136,9 @@
       {#if openXmlPkg}
         <span class="pkg-size">.docx {formatKb(openXmlPkg.docx_size_bytes)}</span>
       {/if}
-      <button type="button" class="action-pill" onclick={onRefresh}>刷新</button>
+      <button type="button" class="action-pill" onclick={onRefresh}>{$t('refresh')}</button>
       <button type="button" class="action-pill" onclick={copySource}>
-        {copied ? '已复制 ✓' : '复制'}
+        {copied ? $t('copied') : $t('copy')}
       </button>
     </div>
   </div>
@@ -161,16 +162,16 @@
     <input
       type="search"
       class="filter-input mono"
-      placeholder="筛选 XML/JSON 关键字…"
+      placeholder={$t('filter')}
       bind:value={searchFilter}
     />
   </div>
 
   <div class="code-viewport">
     {#if loading}
-      <div class="xray-placeholder">正在构建并解包 OpenXML 部件…</div>
+      <div class="xray-placeholder">{$t('reading')}</div>
     {:else if error}
-      <div class="xray-error mono">{error}</div>
+      <div class="xray-error mono">{$reportText(error)}</div>
     {:else}
       <pre class="xml-code mono">{displayedText}</pre>
     {/if}
