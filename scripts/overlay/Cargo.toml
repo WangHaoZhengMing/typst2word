@@ -1,0 +1,5 @@
+[package]
+name = "typst2word-overlay"
+version.workspace = true
+edition.workspace = true
+publish = false

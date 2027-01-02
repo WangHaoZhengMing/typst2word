@@ -1,0 +1,21 @@
+[package]
+name = "ooxml-typst"
+version = "0.1.0"
+edition.workspace = true
+description = "A Typst-inspired DSL for OpenXML (WordprocessingML) with bidirectional lossless conversion"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+quick-xml = "0.42"
+serde.workspace = true
+serde_json.workspace = true
+zip.workspace = true
+thiserror = "2"
+
+[lib]
+name = "ooxml_typst"
+path = "src/lib.rs"
+
+[[bin]]
+name = "ooxml-typst"
+path = "src/main.rs"

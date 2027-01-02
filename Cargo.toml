@@ -9,11 +9,13 @@ members = [
     "crates/docx-writer",
     "crates/wasm",
     "crates/visual-test",
+    "crates/ooxml-typst",
+    "scripts/overlay",
 ]
 default-members = ["."]
 
 [workspace.package]
-version = "0.2.13"
+version = "0.2.14"
 edition = "2024"
 
 [workspace.dependencies]

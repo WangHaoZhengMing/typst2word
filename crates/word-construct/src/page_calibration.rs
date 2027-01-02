@@ -90,10 +90,10 @@ pub fn measured_first_line_top_delta_pt(
 /// Explicitly select whether to apply Word first-line baseline margin calibration.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PageMarginCalibration {
-    /// Compensate `<w:pgMar w:top>` by the measured Word vs Typst first-line baseline delta.
-    #[default]
+    /// Opt in to the old section-wide correction for comparison with earlier exports.
     LegacyWord,
-    /// Preserve requested margins verbatim; useful as an uncalibrated baseline.
+    /// Preserve the physical page geometry. Baseline adjustments belong to the text.
+    #[default]
     Preserve,
 }
 
@@ -202,6 +202,20 @@ impl PageMarginCalibration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_margins_are_independent_of_first_line() {
+        for (family, size, edge) in [
+            ("SimSun", 16.0, Some(14.08)),
+            ("Times New Roman", 12.0, None),
+        ] {
+            let result = PageMarginCalibration::default()
+                .margins_for_first_line_with_metrics_and_top_edge(
+                    72.0, 54.0, Some(family), Some(size), edge.is_some(), edge, &BTreeMap::new(),
+                );
+            assert_eq!(result, (72.0, 54.0));
+        }
+    }
 
     #[test]
     fn measured_12pt_defaults_match_pdf_tm_forensics() {

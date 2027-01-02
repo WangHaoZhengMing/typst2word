@@ -12,6 +12,7 @@ use typst2word::{
 struct Export {
     body: String,
     styles: String,
+    settings: String,
     numbering: String,
     notes: String,
     pages: usize,
@@ -49,6 +50,7 @@ fn export(source: &str) -> Export {
     Export {
         body: part("word/document.xml"),
         styles: part("word/styles.xml"),
+        settings: part("word/settings.xml"),
         numbering: part("word/numbering.xml"),
         notes: part("word/footnotes.xml"),
         pages: ir.report.pages_count,
@@ -604,4 +606,25 @@ table.cell(rowspan: 2)[A],table.cell(colspan: 2)[B],[C],[D])
             ("D".into(), "1", None)
         ]
     );
+}
+
+#[test]
+fn mixed_runs_keep_native_scripts_math_and_tracking_while_wrapping() {
+    let doc = export(
+        r#"
+#set page(width: 295pt, margin: 20pt)
+#set text(font: "Times New Roman", size: 12pt, tracking: 0.18pt)
+#set par(justify: true)
+A measurement#super[12] includes x#sub[0] and $y + 1$ in the same sentence.
+The rest of the paragraph can still stretch or shrink its spaces to keep
+the original line breaks when people open the document for editing.
+"#,
+    );
+    assert!(doc.settings.contains(r#"<w:characterSpacingControl w:val="doNotCompress"/>"#));
+    assert!(doc.body.contains(r#"<w:vertAlign w:val="superscript"/>"#));
+    assert!(doc.body.contains(r#"<w:vertAlign w:val="subscript"/>"#));
+    assert_eq!(doc.body.matches("<m:oMath>").count(), 1);
+    assert!(!doc.body.contains("<w:br"));
+    assert!(doc.body.contains(r#"<w:spacing w:val="4"/>"#));
+    assert!(doc.body.contains(r#"<w:spacing w:val="-"#));
 }

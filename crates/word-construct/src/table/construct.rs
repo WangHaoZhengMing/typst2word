@@ -143,15 +143,21 @@ impl<'a> TableConstruct<'a> {
                             })
                     });
                 let keep_rows_together = if kind == TableKindIr::StyledContainer {
-                    num_rows == 2 && row_idx == 0 && row.cells.iter().all(|c| c.blocks.len() <= 1)
+                    num_rows == 2
+                        && row_idx == 0
+                        && table.rows[1].height_pt.is_none()
+                        && row.cells.iter().all(|c| c.blocks.len() <= 1)
                 } else {
                     row.is_header && !next_row_is_complex_layout && row_idx + 1 < num_rows
                 };
-                let split_policy = if row.is_footer {
+                // Only a detached, page-sized tail should move as a unit.
+                // The first row must be allowed to start below preceding text.
+                let detached_tail = kind == TableKindIr::StyledContainer
+                    && row_idx > 0
+                    && row.height_pt.is_some();
+                let split_policy = if row.is_footer || detached_tail {
                     RowSplitPolicy::CantSplit
-                } else if (kind == TableKindIr::StyledContainer && row.height_pt.is_none())
-                    || row_is_complex_layout
-                {
+                } else if kind == TableKindIr::StyledContainer || row_is_complex_layout {
                     RowSplitPolicy::AllowSplit
                 } else {
                     RowSplitPolicy::CantSplit
@@ -160,6 +166,8 @@ impl<'a> TableConstruct<'a> {
                     .height_pt
                     .is_some_and(|h| (0.5..=6.0).contains(&h))
                     && row.cells.iter().all(|c| c.blocks.is_empty());
+                // Word adds vertical cell margins outside an atLeast height,
+                // including single-cell frames that fill the remaining page.
                 let min_height_dxa = if is_exact_height {
                     row.height_pt.map(|h| pt_to_dxa(h).max(10))
                 } else {

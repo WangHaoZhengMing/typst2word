@@ -607,7 +607,7 @@ impl<'a> ExtractorContext<'a> {
                 Some(SemanticRoleIr::Paragraph),
                 stray,
             );
-            let para_lines = self.collect_paragraph_line_metrics(stray, base_font_pt);
+            let para_lines = self.collect_paragraph_line_metrics(id, stray, base_font_pt);
             self.record_inline_shape_line_contexts(stray, &inlines, base_font_pt);
             (id, para_lines)
         } else {

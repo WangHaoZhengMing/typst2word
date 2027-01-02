@@ -21,10 +21,10 @@ use crate::objects::text_run::run_has_cjk;
 use crate::pipeline::flow_spacing::{
     PageVerticalBand, resolve_adjacent_paragraph_spacing, resolve_paragraph_style_spacing,
     solve_container_and_figure_flow_spacing, solve_heading_flow_spacing,
-    solve_list_inter_item_spacing,
+    solve_list_inter_item_spacing, solve_section_start_spacing,
 };
 use crate::table::{
-    lower_containers_in_blocks, merge_split_styled_containers,
+    merge_split_styled_containers,
     promote_standalone_partial_border_inline_boxes, refine_word_tables_in_blocks,
 };
 use crate::units::pt_to_dxa;
@@ -42,10 +42,15 @@ pub struct SolvedParagraphLineDxa {
 }
 
 /// Unified pre-solved Word layout decisions for a single semantic node (`NodeId`).
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct SolvedNodeLayout {
+    /// Visual line lengths used to resolve spacing once the cell width is known.
+    pub line_char_counts: Vec<usize>,
+    pub line_origins: Vec<Option<ir::LineOriginsIr>>,
     /// Pre-solved `w:line` (`1/240` line units) for a `Paragraph` node.
     pub paragraph_line: Option<SolvedParagraphLineDxa>,
+    /// Measured multiline heading pitch, in twips rather than 240ths of a line.
+    pub heading_exact_line_dxa: Option<i64>,
     /// Pre-solved `(w_line, is_exact)` for a `CodeBlock` node.
     pub code_line_spacing: Option<(i64, bool)>,
     /// Pre-solved DrawingML `<wps:bodyPr>`, `<wp:effectExtent>`, and `<w:position>` geometry for a `Shape` node.
@@ -54,6 +59,8 @@ pub struct SolvedNodeLayout {
     pub before_dxa: Option<i64>,
     /// Heading excluded by Typst's `outlined: false` in a document with a TOC.
     pub unlisted_heading: bool,
+    /// First heading in a framed row that must be able to flow onto the next page.
+    pub flow_frame_heading: bool,
     /// Pre-solved `w:after` (`dxa`) override for `ShapeBlock` / `Figure` wrappers and table-to-table separators.
     pub after_dxa: Option<i64>,
 }
@@ -276,6 +283,13 @@ impl WordDocument {
             for (family, metrics) in &doc.font_metrics {
                 merged_font_metrics
                     .entry(family.clone())
+                    .and_modify(|face| {
+                        if face.upem == metrics.upem {
+                            for (&ch, glyph) in &metrics.glyphs {
+                                face.glyphs.entry(ch).or_insert(*glyph);
+                            }
+                        }
+                    })
                     .or_insert_with(|| metrics.clone());
             }
 
@@ -288,7 +302,7 @@ impl WordDocument {
                         doc_max_id = doc_max_id.max(old_id.0);
                         let new_id = NodeId(old_id.0.saturating_add(next_id_offset));
                         block.set_node_id(new_id);
-                        if let Some(&solved) = doc.solved_nodes.get(&old_id) {
+                        if let Some(solved) = doc.solved_nodes.get(&old_id).cloned() {
                             merged_solved_nodes.insert(new_id, solved);
                         }
                     }
@@ -350,7 +364,7 @@ fn shift_inline_shape_ids(
                     *doc_max_id = (*doc_max_id).max(old_id.0);
                     let new_id = NodeId(old_id.0.saturating_add(offset));
                     sh.id = new_id;
-                    if let Some(&solved) = src_nodes.get(&old_id) {
+                    if let Some(solved) = src_nodes.get(&old_id).cloned() {
                         dst_nodes.insert(new_id, solved);
                     }
                 }
@@ -394,7 +408,12 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
             promote_standalone_partial_border_inline_boxes(blk_list, ir);
             solve_container_and_figure_flow_spacing(blk_list, ir, &mut solved_nodes);
             solve_list_inter_item_spacing(blk_list, ir, &mut solved_nodes);
-            lower_containers_in_blocks(blk_list, fallback_w);
+            crate::table::styled_box_solver::lower_containers_with_layout(
+                blk_list,
+                fallback_w,
+                Some(ir),
+                &mut solved_nodes,
+            );
             merge_split_styled_containers(blk_list, ir);
             refine_word_tables_in_blocks(blk_list, ir, fallback_w);
             crate::table::split_repeating_tables(blk_list, ir);
@@ -431,7 +450,14 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                             w_line = 240;
                         }
                         if !id.is_unset() {
-                            solved_nodes.entry(*id).or_default().paragraph_line =
+                            let solved = solved_nodes.entry(*id).or_default();
+                            if let Some(layout) = node_layout
+                                && (style.justify || (style.align == ir::HAlignIr::Left && !layout.line_origins.is_empty()))
+                            {
+                                solved.line_char_counts.clone_from(&layout.line_char_counts);
+                                solved.line_origins.clone_from(&layout.line_origins);
+                            }
+                            solved.paragraph_line =
                                 Some(SolvedParagraphLineDxa {
                                     orig_line_spacing_pt: style.line_spacing_pt,
                                     line_dxa: w_line,
@@ -443,6 +469,13 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                     }
                     BlockNode::Heading { id, content, .. }
                     | BlockNode::Title { id, content, .. } => {
+                        if let Some(layout) = ir.layout(*id)
+                            && !layout.line_origins.is_empty()
+                        {
+                            let solved = solved_nodes.entry(*id).or_default();
+                            solved.line_char_counts.clone_from(&layout.line_char_counts);
+                            solved.line_origins.clone_from(&layout.line_origins);
+                        }
                         if has_toc
                             && matches!(
                                 ir.origin(*id).and_then(|o| o.role.as_ref()),
@@ -514,10 +547,19 @@ pub fn build_word_document(ir: &DocumentIr) -> WordDocument {
                 }
             }
             resolve_adjacent_paragraph_spacing(blk_list);
-            solve_heading_flow_spacing(blk_list, ir, &mut solved_nodes);
         };
         visit_page_setup_blocks_mut(ps, &mut resolve_blocks);
         visit_block_list_mut(sec_blocks, &mut resolve_blocks);
+        // The visitor walks children first. Frame lowering can still switch a
+        // child paragraph to exact leading, so solve baselines after lowering.
+        let mut solve_spacing = |list: &mut Vec<BlockNode>| {
+            solve_heading_flow_spacing(list, ir, &mut solved_nodes);
+        };
+        visit_page_setup_blocks_mut(ps, &mut solve_spacing);
+        visit_block_list_mut(sec_blocks, &mut solve_spacing);
+        if ps.v_align == ir::VAlignIr::Top {
+            solve_section_start_spacing(sec_blocks, ir, &solved_nodes, page_band);
+        }
     };
 
     solve_section_lists(&mut page_setup, &mut blocks);

@@ -1,0 +1,33 @@
+name: Word visual regression
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: word-visual
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    # The runner group must allow only this workflow on the trusted default branch.
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: [self-hosted, macOS, word]
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Build the converter and compare a Word export with the Typst reference
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/word-build-${{ github.run_id }}-${{ github.run_attempt }}
+          RAYON_NUM_THREADS: "2"
+        run: |
+          typst --version
+          cargo build --locked -j 2 -p typst2word --bin typst2word
+          python3 -B scripts/check_word_layout.py --run-word \
+            --converter "$CARGO_TARGET_DIR/debug/typst2word" \
+            --out-dir "$RUNNER_TEMP/word-layout-${{ github.run_id }}-${{ github.run_attempt }}"

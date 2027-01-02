@@ -1,2 +1,5 @@
+[alias]
+overlay = "run --quiet --locked -p typst2word-overlay --"
+
 [target.wasm32-unknown-unknown]
 rustflags = ['--cfg', 'getrandom_backend="wasm_js"']

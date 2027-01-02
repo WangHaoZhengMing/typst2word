@@ -2,26 +2,57 @@
 
 use typst::foundations::{Packed, StyleChain};
 use typst::introspection::Location;
-use typst::model::{EnumElem, ListElem, TermsElem};
+use typst::model::{EnumElem, ListElem, ParElem, TermsElem};
 use typst::pdf::{ArtifactElem, PdfMarkerTagKind};
 
 use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
     BlockLayoutSpanIr, BlockNode, EnumItemIr, HAlignIr, ListItemIr, NextBlockKindIr,
-    NextBlockLayoutMeasureIr, SemanticRoleIr, TermItemIr,
+    NextBlockLayoutMeasureIr, SemanticRoleIr, TermItemIr, InlineNode, TextRunIr,
 };
 
 /// Shared intermediate item extracted from `PdfMarkerTagKind::ListItemLabel` + `ListItemBody`
 /// before specializing into `ListItemIr` (bullet list) or `EnumItemIr` (numbered list).
 struct RawExtractedListItem {
     marker_text: String,
+    marker_runs: Vec<TextRunIr>,
+    marker_width_pt: f64,
     blocks: Vec<BlockNode>,
     first_y: Option<(usize, f64, f64)>,
     last_y: Option<(usize, f64, f64)>,
 }
 
 impl<'a> ExtractorContext<'a> {
+    /// A flattened block can contain whole lists. Its last paragraph may
+    /// belong to the last item, including an item in a nested list.
+    pub(crate) fn visit_flow_paragraphs(
+        blocks: &mut [BlockNode],
+        trailing: bool,
+        visit: &mut impl FnMut(&mut ir::ParagraphStyleIr, bool),
+    ) {
+        let len = blocks.len();
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let last = trailing && index + 1 == len;
+            match block {
+                BlockNode::Paragraph { style, .. } => visit(style, last),
+                BlockNode::List { items, .. } => {
+                    let count = items.len();
+                    for (i, item) in items.iter_mut().enumerate() {
+                        Self::visit_flow_paragraphs(&mut item.blocks, last && i + 1 == count, visit);
+                    }
+                }
+                BlockNode::Enum { items, .. } => {
+                    let count = items.len();
+                    for (i, item) in items.iter_mut().enumerate() {
+                        Self::visit_flow_paragraphs(&mut item.blocks, last && i + 1 == count, visit);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// `ListElem` -> `BlockNode::List`.
     pub(crate) fn extract_list_block(
         &mut self,
@@ -242,6 +273,7 @@ impl<'a> ExtractorContext<'a> {
             .into_iter()
             .map(|raw| ListItemIr {
                 marker: raw.marker_text,
+                marker_runs: raw.marker_runs,
                 blocks: raw.blocks,
             })
             .collect();
@@ -257,6 +289,9 @@ impl<'a> ExtractorContext<'a> {
     ) -> (Vec<EnumItemIr>, f64) {
         let chain = self.scoped_style_chain(loc_opt);
         let start_num = en.start.get(chain).unwrap_or(1);
+        let (number_align, _) = Self::alignment_to_ir(typst::foundations::Smart::Custom(
+            en.number_align.get(chain),
+        ));
         let mut counter = start_num;
         let (raw_items, max_label_w_pt) = self.extract_raw_list_items(children, list_level, "1.");
         let items = raw_items
@@ -269,14 +304,37 @@ impl<'a> ExtractorContext<'a> {
                     .ok()
                     .or(Some(counter));
                 counter = counter.saturating_add(1);
-                EnumItemIr {
+                let mut item = EnumItemIr {
                     number: parsed_num,
                     marker_text: raw.marker_text,
+                    marker_runs: raw.marker_runs,
+                    marker_align: number_align,
+                    marker_offset_pt: 0.0,
                     blocks: raw.blocks,
-                }
+                };
+                item.widen_marker_column(max_label_w_pt - raw.marker_width_pt);
+                item
             })
             .collect();
         (items, max_label_w_pt)
+    }
+
+    pub(crate) fn list_marker_runs(&mut self, children: &[TreeNode]) -> Vec<TextRunIr> {
+        self.extract_inlines_flat_with_bold(children, false)
+            .into_iter()
+            .filter_map(|node| match node {
+                InlineNode::Text(run) => Some(run),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub(crate) fn list_body_align(&self) -> HAlignIr {
+        if self.scoped_style_chain(None).get(ParElem::justify) {
+            HAlignIr::Justify
+        } else {
+            HAlignIr::Left
+        }
     }
 
     fn extract_raw_list_items(
@@ -287,6 +345,13 @@ impl<'a> ExtractorContext<'a> {
     ) -> (Vec<RawExtractedListItem>, f64) {
         let mut items = Vec::new();
         let mut current_marker = default_marker.to_string();
+        let mut marker_runs = Vec::new();
+        let mut marker_width_pt = 0.0;
+        let body_align = self.list_body_align();
+        let right_inset = self.layout.parent_node_stack.last()
+            .and_then(|id| self.layout.origins.get(id))
+            .and_then(|origin| origin.typst_location)
+            .and_then(|loc| self.layout.list_right_insets.get(&loc).copied());
         let mut max_label_w_pt = 0.0_f64;
 
         let mut flat_markers = Vec::new();
@@ -297,6 +362,8 @@ impl<'a> ExtractorContext<'a> {
                 PdfMarkerTagKind::ListItemLabel => {
                     let (_, _, w_pt, _) = Self::estimate_nodes_bbox(&marker_children);
                     max_label_w_pt = max_label_w_pt.max(w_pt);
+                    marker_width_pt = w_pt;
+                    marker_runs = self.list_marker_runs(&marker_children);
                     let txt = Self::nodes_to_plain_text(&marker_children)
                         .trim()
                         .to_string();
@@ -307,13 +374,30 @@ impl<'a> ExtractorContext<'a> {
                 PdfMarkerTagKind::ListItemBody => {
                     let first_y = self.nodes_first_page_top_y(&marker_children);
                     let last_y = self.nodes_last_page_bottom_y(&marker_children);
-                    let blocks = self.extract_blocks_from_nodes(
+                    let mut blocks = self.extract_blocks_from_nodes(
                         &marker_children,
                         list_level + 1,
-                        HAlignIr::Left,
+                        body_align,
                     );
+                    // Short, untagged item bodies often end well before the
+                    // column edge. Their unused width is not a right inset.
+                    if let [BlockNode::Paragraph { id, style, .. }] = blocks.as_mut_slice()
+                        && self.layout.origins.get(id).is_some_and(|o| o.typst_location.is_none())
+                        && self.layout.reference_layout.get(id)
+                            .and_then(|layout| layout.paragraph_lines.as_ref())
+                            .is_some_and(|lines| lines.line_count == 1)
+                    {
+                        style.right_indent_pt = 0.0;
+                    }
+                    if let Some(inset) = right_inset {
+                        Self::visit_flow_paragraphs(&mut blocks, true, &mut |style, _| {
+                            style.right_indent_pt += inset;
+                        });
+                    }
                     items.push(RawExtractedListItem {
                         marker_text: current_marker.clone(),
+                        marker_runs: std::mem::take(&mut marker_runs),
+                        marker_width_pt,
                         blocks,
                         first_y,
                         last_y,

@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 
 use word_construct::heading::HeadingConstruct;
 use crate::writer::DocxWriter;
-use word_construct::model::{ContainerStyleIr, HAlignIr, InlineNode, NodeId, StrokeIr};
+use word_construct::model::{ContainerStyleIr, HAlignIr, InlineNode, NodeId, ParagraphStyleIr, StrokeIr, TextRunIr};
 use word_construct::units::pt_to_dxa;
 
 impl<'a> DocxWriter<'a> {
@@ -32,6 +32,7 @@ impl<'a> DocxWriter<'a> {
         id: NodeId,
         level: usize,
         numbering: Option<&str>,
+        numbering_runs: &[TextRunIr],
         content: &[InlineNode],
         bookmark: Option<&str>,
         align: HAlignIr,
@@ -44,6 +45,7 @@ impl<'a> DocxWriter<'a> {
             id,
             level,
             numbering,
+            numbering_runs,
             content,
             bookmark,
             align,
@@ -62,6 +64,7 @@ impl<'a> DocxWriter<'a> {
         id: NodeId,
         level: usize,
         numbering: Option<&str>,
+        numbering_runs: &[TextRunIr],
         content: &[InlineNode],
         bookmark: Option<&str>,
         align: HAlignIr,
@@ -72,9 +75,10 @@ impl<'a> DocxWriter<'a> {
         compact_after: bool,
         out: &mut String,
     ) {
-        let mut construct = HeadingConstruct::solve_with_metrics(
+        let mut construct = HeadingConstruct::solve_with_numbering(
             level,
             numbering,
+            numbering_runs,
             content,
             align,
             hanging_indent_pt,
@@ -100,8 +104,24 @@ impl<'a> DocxWriter<'a> {
             construct.after_dxa = after_dxa;
         }
 
+        // The reference line includes the label. Account for the gap after
+        // the number and the entire title in one pass, retaining heading styles.
+        let mut numbered = Vec::new();
+        let plan = if construct.align == HAlignIr::Left
+            && self.doc.node(id).is_some_and(|n| !n.line_origins.is_empty())
+        {
+            numbered.extend(construct.prefix_runs.iter().cloned().map(InlineNode::Text));
+            numbered.extend_from_slice(content);
+            let style = ParagraphStyleIr::default().with_align(HAlignIr::Left);
+            self.plan_paragraph_inlines(id, &numbered, &style, self.paragraph_width_dxa())
+        } else {
+            None
+        };
         out.push_str("<w:p><w:pPr>");
         let _ = write!(out, r#"<w:pStyle w:val="{}"/>"#, construct.style_id);
+        if self.doc.node(id).is_some_and(|n| n.flow_frame_heading) {
+            out.push_str(r#"<w:keepNext w:val="0"/>"#);
+        }
         if let Some(bs) = box_style {
             if bs.borders.has_any() || bs.fill.is_some() {
                 out.push_str("<w:pBdr>");
@@ -118,11 +138,13 @@ impl<'a> DocxWriter<'a> {
                 );
             }
         }
+        Self::render_auto_spacing(plan.as_ref(), out);
+        let exact = self.doc.node(id).and_then(|n| n.heading_exact_line_dxa);
         crate::xml_helpers::write_w_spacing(
             construct.before_dxa,
             construct.after_dxa,
-            construct.line_dxa,
-            false,
+            exact.unwrap_or(construct.line_dxa),
+            exact.is_some(),
             out,
         );
         if matches!(construct.align, HAlignIr::Left | HAlignIr::Justify) {
@@ -154,10 +176,14 @@ impl<'a> DocxWriter<'a> {
         let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
         let prev_bold_style = self.in_bold_style;
         self.in_bold_style = true;
-        if let Some(prefix_run) = &construct.prefix_run {
-            self.render_text_run(prefix_run, out);
+        if plan.is_some() {
+            self.render_paragraph_inlines(&numbered, plan, out);
+        } else {
+            for prefix_run in &construct.prefix_runs {
+                self.render_text_run(prefix_run, out);
+            }
+            self.render_inlines(content, out);
         }
-        self.render_inlines(content, out);
         self.in_bold_style = prev_bold_style;
         if let Some(id) = bm_id {
             Self::emit_bookmark_end(id, out);

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect OOXML layout inside .docx files using the bundled ooxml-typst binary."""
+"""Inspect DOCX styles and layout using the workspace ooxml-typst tool."""
 
 from __future__ import annotations
 
@@ -12,8 +12,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
 
-SKILL_DIR = Path(__file__).resolve().parent.parent
-BIN_PATH = SKILL_DIR / "bin" / "ooxml-typst"
+from ooxml_binary import resolve_binary
 
 W_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
 R_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -91,9 +90,7 @@ def wrap_hdr_ftr_as_document(xml_bytes: bytes) -> bytes:
 
 
 def run_xml2dsl(xml_bytes: bytes, no_sugar: bool = False, hex_colors: bool = False) -> str:
-    if not BIN_PATH.exists():
-        raise FileNotFoundError(f"Bundled binary not found: {BIN_PATH}")
-    cmd = [str(BIN_PATH), "xml2dsl"]
+    cmd = [str(resolve_binary()), "xml2dsl"]
     if no_sugar:
         cmd.append("--no-sugar")
     if hex_colors:
@@ -394,6 +391,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Inspect .docx OOXML as readable Typst-like DSL")
     sub = parser.add_subparsers(dest="cmd", required=True)
 
+    from effective_styles import register
+    register(sub)
+
     p_parts = sub.add_parser("parts", help="List XML parts inside a .docx")
     p_parts.add_argument("docx", type=Path)
     p_parts.set_defaults(func=cmd_parts)
@@ -429,7 +429,7 @@ def main() -> int:
         return args.func(args)
     except BrokenPipeError:
         return 0
-    except (KeyError, FileNotFoundError, RuntimeError, zipfile.BadZipFile) as exc:
+    except (KeyError, OSError, RuntimeError, ET.ParseError, zipfile.BadZipFile) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
 

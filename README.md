@@ -14,6 +14,8 @@ Unlike pure syntax-tree converters (which cannot evaluate Typst scripting, `#sho
 
 ## Visual Comparison
 
+**Red and black PDF overlay on macOS.** Run `cargo overlay` from this checkout or double-click [导出红黑对比.command](./scripts/导出红黑对比.command) in Finder. Select a `.typ` file to open a comparison PDF next to your source. Typst is black and Word is red. You can also select a Typst PDF followed by a Word PDF to compare two finished documents. See [requirements and command-line examples](./docs/testing-and-visual-parity.md#red-and-black-pdf-overlay).
+
 Side-by-side comparison of a real 4-page Chinese national math exam (`2026新高考II卷数学.typ`) compiled directly to PDF by **Typst** (left) versus converted by **`typst2word`** and opened in **Microsoft Word** (right) — preserving exact 4-page pagination, mixed CJK/Latin typography, hanging-indent headings, **native editable OMML equations**, **native editable CeTZ DrawingML vector graphics**, multi-column choice grids, and dynamic `PAGE` / `NUMPAGES` footers:
 
 ![Typst vs Microsoft Word comparison — Page 1: CJK typography, hanging-indent headings, OMML equations, and option grids](./docs/images/comparison-page1.png)

@@ -1,0 +1,10 @@
+// 示例 1：基本显式语法与语法糖等价示例
+#p(align: "center")[
+  #r(bold: true, color: "FF0000", size: 24pt)[你好，世界]
+  ，这是普通文字。
+]
+
+// 示例 2：Typst / Markdown 风格语法糖（编译后生成完全相同的 OpenXML）
+#p(align: center)[
+  *#text(color: red, size: 24pt)[你好，世界]*，这是普通文字。
+]

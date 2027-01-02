@@ -9,6 +9,8 @@ use typst::foundations::{Content, StyleChain, StyledElem};
 use typst::introspection::{Location, Tag};
 use typst::layout::{Frame, FrameItem, GroupItem, Inherit, Point, Size};
 use typst::model::{Destination, DirectLinkElem, EmphElem, LinkElem, LinkMarker, StrongElem};
+use typst::model::{EnumElem, ListElem};
+use typst::pdf::{PdfMarkerTag, PdfMarkerTagKind};
 use typst::syntax::Span;
 use typst::text::{
     HighlightElem, OverlineElem, SmallcapsElem, StrikeElem, SubElem, SuperElem, TextElem, TextItem,
@@ -285,6 +287,20 @@ impl<'a> ExtractorContext<'a> {
                     let loc = elem
                         .location()
                         .unwrap_or_else(|| Location::new(typst_utils::hash128(&elem)));
+                    // A hard group starts a fresh local stack. Reopen the original
+                    // semantic list around its continuation, not around page art.
+                    if !is_preview
+                        && !self.anchors.split_lists.is_empty()
+                        && elem.to_packed::<PdfMarkerTag>().is_some_and(|m| {
+                            matches!(m.kind, PdfMarkerTagKind::ListItemLabel)
+                        })
+                        && !stack.iter().any(|open| {
+                            open.elem.is::<EnumElem>() || open.elem.is::<ListElem>()
+                        })
+                        && let Some((loc, elem)) = self.anchors.split_lists.pop()
+                    {
+                        stack.push(OpenElement { elem, loc, pos, children: Vec::new() });
+                    }
                     stack.push(OpenElement {
                         elem,
                         loc,
@@ -295,6 +311,9 @@ impl<'a> ExtractorContext<'a> {
                 FrameItem::Tag(Tag::End(loc, _key, _flags)) => {
                     if ignored_internal_locs.remove(&loc) {
                         continue;
+                    }
+                    if !is_preview && !self.anchors.split_lists.is_empty() {
+                        self.anchors.split_lists.retain(|(id, _)| *id != loc);
                     }
                     if let Some(match_idx) = stack.iter().rposition(|open| open.loc == loc) {
                         if !is_preview
@@ -584,6 +603,13 @@ impl<'a> ExtractorContext<'a> {
     ) {
         if preview_visited.is_none() && self.anchors.group_tree_depth == 0 {
             self.flush_pending_split_group(root_nodes, stack);
+        }
+        if preview_visited.is_none() && self.anchors.group_tree_depth > 0 {
+            for open in stack.iter() {
+                if open.elem.is::<EnumElem>() || open.elem.is::<ListElem>() {
+                    self.anchors.split_lists.push((open.loc, open.elem.clone()));
+                }
+            }
         }
         while let Some(mut closed) = stack.pop() {
             if preview_visited.is_none()

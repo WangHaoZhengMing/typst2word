@@ -101,7 +101,7 @@ impl<'a> ExtractorContext<'a> {
                         if level == 1 || level == 2 {
                             let content_nodes = unwrap_heading_content_nodes(children);
                             let saved_report = self.report.clone();
-                            let (numbering, content) = self.extract_heading_numbering_and_body(
+                            let (numbering, _, content) = self.extract_heading_numbering_and_body(
                                 heading,
                                 Some(*loc),
                                 &content_nodes,

@@ -883,10 +883,11 @@ impl<'a> FontMetricsResolver<'a> {
         w_line_240: i64,
     ) -> (f64, f64, f64) {
         let sz = font_size_pt.clamp(6.0, 72.0);
-        let paradigm = self.resolve_paradigm(family, is_cjk_hint);
-        let a_word =
-            sz * paradigm.m_ink() + self.first_line_top_overhang_pt(family, Some(sz), is_cjk_hint);
-        let h_word = sz * paradigm.m_win() * (w_line_240 as f64 / 240.0);
+        // The overhang is measured from the actual cap height. Pairing it
+        // with a fallback font's ink height shifts every first baseline.
+        let (cap, single) = self.resolve_cap_and_word_ratios(family, is_cjk_hint);
+        let a_word = sz * cap + self.first_line_top_overhang_pt(family, Some(sz), is_cjk_hint);
+        let h_word = sz * single * (w_line_240 as f64 / 240.0);
         let d_word = (h_word - a_word).max(0.0);
         (a_word, d_word, h_word)
     }

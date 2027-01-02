@@ -223,9 +223,15 @@ impl<'a> DocxWriter<'a> {
                         );
                     }
                 } else {
-                    let cell_inner_w_pt = ((cell_w_dxa - margins.left_dxa - margins.right_dxa)
-                        .max(240)) as f64
-                        / 20.0;
+                    // A zero inset still leaves the stroke between the grid edge and text.
+                    let edge = |inset: i64, border: &Option<StrokeIr>| {
+                        let border_pt = border.as_ref().map_or(0.0, |s| s.thickness_pt);
+                        (inset as f64 / 20.0).max(border_pt)
+                    };
+                    let cell_inner_w_pt = (cell_w_dxa as f64 / 20.0
+                        - edge(margins.left_dxa, &borders.left)
+                        - edge(margins.right_dxa, &borders.right))
+                        .max(12.0);
                     let prev_cell_w = self.active_cell_width_pt;
                     self.active_cell_width_pt = Some(cell_inner_w_pt);
                     let mut cell_xml = String::new();
@@ -285,6 +291,12 @@ impl<'a> DocxWriter<'a> {
                     next_block,
                     table_kind,
                 );
+                if table_kind == TableKindIr::StyledContainer
+                    && idx + 1 == len
+                    && let Some(after) = self.doc.solved_after_dxa(*id)
+                {
+                    cell_style.space_after_pt = word_construct::dxa_to_pt(after);
+                }
                 if table_kind == TableKindIr::SemanticTable
                     && zero_vertical_inset
                     && style.line_spacing_pt.is_none()

@@ -207,7 +207,7 @@ impl<'a> ExtractorContext<'a> {
             Some(SemanticRoleIr::Paragraph),
             children,
         );
-        let mut para_lines = self.collect_paragraph_line_metrics(children, base_font_pt);
+        let mut para_lines = self.collect_paragraph_line_metrics(id, children, base_font_pt);
         if let Some(step_pt) = explicit_line_step_pt
             && let Some(ref mut pl) = para_lines
             && pl.uniform_baseline_step_pt.is_none()

@@ -1,0 +1,58 @@
+// 完整的 WordprocessingML 文档示例（#doc[...]）
+#doc[
+  #h(1, align: center, after: 12pt)[2026 年度技术架构评审报告]
+
+  #p(align: center, after: 18pt)[
+    #r(color: gray, size: 10.5pt)[作者：架构组 #tab() 日期：2026-12-01]
+  ]
+
+  #h(2, before: 12pt, after: 6pt)[一、核心结论]
+
+  #p(first_line: 24pt, line: 1.5, after: 6pt)[
+    引入 *Typst-like OpenXML DSL* 后，文档中间表示（IR）在 _可读性_、~~冗长标签消除~~ 以及 `Token` 压缩率方面获得了显著提升。更多详情请访问 #link(id: "rId5", tooltip: "查看规范")[#r(color: blue, underline: true)[设计文档]]。
+  ]
+
+  #p(list: (id: 1, level: 0))[彻底消除 LLM 编写 XML 时的闭合标签幻觉]
+  #p(list: (id: 1, level: 0))[Token 体积相比原生 OpenXML 平均下降 65%–75%]
+  #p(list: (id: 1, level: 0))[支持 `#xml(...)` 无损逃生舱，兼容全部 ECMA-376 特性]
+
+  #h(2, before: 12pt, after: 6pt)[二、性能对比表]
+
+  #tbl(
+    width: 100%,
+    align: center,
+    cols: (120pt, 160pt, 160pt),
+    borders: (all: (style: single, size: 0.5pt, color: "CCCCCC")),
+    padding: (top: 4pt, bottom: 4pt, left: 6pt, right: 6pt),
+  )[
+    #row(header: true, height: 24pt)[
+      #cell(bg: "F2F2F2", valign: center)[#p(align: center)[*指标*]]
+      #cell(bg: "F2F2F2", valign: center)[#p(align: center)[*原生 OpenXML*]]
+      #cell(bg: "F2F2F2", valign: center)[#p(align: center)[*Typst DSL*]]
+    ]
+    #row[
+      #cell(valign: center)[示例字符数]
+      #cell[#p(align: right)[\~400 chars]]
+      #cell[#p(align: right)[#r(bold: true, color: green)[\~70 chars]]]
+    ]
+    #row[
+      #cell(colspan: 3, bg: "FAFAFA")[
+        #p(align: center)[#r(italic: true, color: gray, size: 9pt)[注：支持双向 1:1 无损互转]]
+      ]
+    ]
+  ]
+
+  #pagebreak()
+
+  #h(2)[三、内嵌图片与页面设置]
+
+  #p(align: center)[
+    #img(id: "rId6", width: 120pt, height: 60pt, name: "Architecture", desc: "系统架构图")
+  ]
+
+  #sect(
+    width: 210mm,
+    height: 297mm,
+    margins: (top: 25.4mm, bottom: 25.4mm, left: 31.7mm, right: 31.7mm),
+  )
+]

@@ -94,6 +94,21 @@ impl<'a> TextRunConstruct<'a> {
         Self::solve_with_spacing(run, None)
     }
 
+    /// Glyph size used for wrapping, after Word applies vertical alignment.
+    pub fn glyph_size_pt(&self, script: ScriptKindIr, inherited_pt: f64) -> f64 {
+        let size = match self.font_size {
+            RunFontSizeConstruct::Inherited => inherited_pt,
+            RunFontSizeConstruct::StandardHalfPts(n)
+            | RunFontSizeConstruct::ConsolasInlineCodeCompensated { half_pts: n, .. } => {
+                n as f64 / 2.0
+            }
+        };
+        match script {
+            ScriptKindIr::Normal => size,
+            ScriptKindIr::Sub | ScriptKindIr::Super => (size * 0.635 / 0.24).floor() * 0.24,
+        }
+    }
+
     pub fn solve_with_spacing(run: &'a TextRunIr, extra_char_spacing_dxa: Option<i32>) -> Self {
         let font_class = classify_font_family(run.font_family.as_deref(), run.is_code);
         let text_script = TextScriptClassIr::classify(&run.text);

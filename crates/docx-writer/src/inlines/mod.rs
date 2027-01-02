@@ -24,12 +24,8 @@ impl<'a> DocxWriter<'a> {
     pub(crate) fn render_inlines(&mut self, inlines: &[InlineNode], out: &mut String) {
         for (i, inline) in inlines.iter().enumerate() {
             if let InlineNode::Text(run) = inline {
-                let next_continues_tracking = matches!(
-                    inlines.get(i + 1),
-                    Some(InlineNode::Text(next))
-                        if next.tracking_pt.is_some_and(|t| t > 0.05)
-                            && !next.text.starts_with(char::is_whitespace)
-                );
+                let next_continues_tracking =
+                    word_construct::paragraph::continues_tracking(inlines.get(i + 1));
                 self.render_text_run_trimmed(run, !next_continues_tracking, out);
             } else {
                 self.render_inline(inline, out);

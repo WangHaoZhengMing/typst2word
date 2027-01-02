@@ -11,7 +11,7 @@ use ir::{
 };
 
 use crate::document::SolvedNodeLayout;
-use crate::units::pt_to_dxa;
+use crate::units::{dxa_to_pt, pt_to_dxa};
 use crate::{InterBlockGapAction, NextBlockSpacingContext, WordParagraphConstruct};
 
 /// How a lowered Word block participates in `compatibilityMode=15` vertical margin collapsing.
@@ -522,108 +522,346 @@ pub fn solve_container_and_figure_flow_spacing(
     }
 }
 
-/// Bidirectionally solve exact `before_dxa` / `after_dxa` for every same-page adjacent pair
-/// involving a `BlockNode::Heading` (including `Heading -> Heading`, `Paragraph -> Heading`,
-/// and `Heading -> Paragraph`) using exact Word line-box ascent/descent (`a_word`, `d_word`)
-/// and Typst baseline-to-baseline (or span) measurements.
-///
-/// Must run AFTER per-paragraph `resolve_paragraph_style_spacing` and `paragraph_line` solving
-/// so every paragraph's final `w:line` and `space_after_pt` are known.
-pub fn solve_heading_flow_spacing(
-    blocks: &mut [BlockNode],
-    ir: &DocumentIr,
-    solved_nodes: &mut BTreeMap<NodeId, SolvedNodeLayout>,
-) {
-    let resolver = crate::font_metrics::FontMetricsResolver::new(&ir.font_metrics);
+/// Distance from a line's top to the baseline and from the baseline to its
+/// bottom. A fixed line height and a multiple of single spacing have different
+/// units and must be resolved before computing either paragraph margin.
+#[derive(Clone, Copy)]
+struct TextLine {
+    size: f64,
+    ascent: f64,
+    descent: f64,
+}
 
-    let text_block_word_ascent_descent =
-        |block: &BlockNode,
-         next_is_para: bool,
-         solved: &BTreeMap<NodeId, SolvedNodeLayout>|
-         -> Option<(f64, f64, f64)> {
-            match block {
-                BlockNode::Paragraph {
-                    id, content, style, ..
-                } => {
-                    let sz_pt = style
-                        .resolved_font_size_pt
-                        .unwrap_or_else(|| ir::dominant_inline_font_size_pt(content, 11.0))
-                        .max(6.0);
-                    let has_cjk = crate::objects::paragraph::content_has_cjk_chars(content);
-                    let dom_font = content.iter().find_map(|inl| match inl {
-                        ir::InlineNode::Text(r) if !r.text.trim().is_empty() => {
-                            r.font_family.as_deref()
-                        }
-                        _ => None,
-                    });
-                    let w_line_240 = solved
-                        .get(id)
-                        .and_then(|s| s.paragraph_line.map(|p| p.line_dxa))
-                        .unwrap_or_else(|| {
-                            crate::objects::paragraph::compute_line_spacing_dxa_with_metrics(
-                                content,
-                                style.line_spacing_pt,
-                                &ir.font_metrics,
-                                ir.layout(*id).and_then(|l| l.paragraph_lines.as_ref()),
-                            )
-                        });
-                    let (a_word, d_word, _) = resolver.word_line_ascent_descent_total_pt(
-                        dom_font, sz_pt, has_cjk, w_line_240,
-                    );
-                    Some((sz_pt, a_word, d_word))
-                }
-                BlockNode::Heading {
-                    level,
-                    numbering,
-                    content,
-                    align,
-                    hanging_indent_pt,
-                    ..
-                } => {
-                    let default_sz = match level {
-                        1 => 15.4,
-                        2 => 13.2,
-                        _ => 11.0,
-                    };
-                    let sz_pt = ir::dominant_inline_font_size_pt(content, default_sz).max(6.0);
-                    let has_cjk = crate::objects::paragraph::content_has_cjk_chars(content);
-                    let dom_font = content.iter().find_map(|inl| match inl {
-                        ir::InlineNode::Text(r) if !r.text.trim().is_empty() => {
-                            r.font_family.as_deref()
-                        }
-                        _ => None,
-                    });
-                    let hc = crate::objects::heading::HeadingConstruct::solve_with_metrics(
+// Word PDF text origins on an exact CJK grid stay at about 82% of
+// the pitch for both small and large runs. Share this estimate with
+// the inverse calculation for one-line blocks after a page break.
+const CJK_EXACT_ASCENT: f64 = 0.82;
+
+impl TextLine {
+    fn for_block(
+        block: &BlockNode,
+        ir: &DocumentIr,
+        solved: &BTreeMap<NodeId, SolvedNodeLayout>,
+    ) -> Option<Self> {
+        use crate::objects::paragraph::{content_has_cjk_chars, line_box_font};
+
+        let node = solved.get(&block.node_id());
+        let (content, exact, auto) = match block {
+            BlockNode::Paragraph { content, style, .. } if !content.is_empty() => (
+                content,
+                style.exact_line_height_pt,
+                node.and_then(|s| s.paragraph_line).map(|p| p.line_dxa),
+            ),
+            BlockNode::Heading {
+                level,
+                numbering,
+                content,
+                align,
+                hanging_indent_pt,
+                ..
+            } => {
+                let exact = node.and_then(|s| s.heading_exact_line_dxa).map(dxa_to_pt);
+                let auto = exact.is_none().then(|| {
+                    crate::objects::heading::HeadingConstruct::solve_with_metrics(
                         *level,
                         numbering.as_deref(),
                         content,
                         *align,
                         *hanging_indent_pt,
                         false,
-                        next_is_para,
+                        false,
                         &ir.font_metrics,
-                    );
-                    let (a_word, d_word, _) = resolver.word_line_ascent_descent_total_pt(
-                        dom_font,
-                        sz_pt,
-                        has_cjk,
-                        hc.line_dxa,
-                    );
-                    Some((sz_pt, a_word, d_word))
-                }
-                _ => None,
+                    )
+                    .line_dxa
+                });
+                (content, exact, auto)
             }
+            _ => return None,
         };
+        let (family, size) = line_box_font(content, &ir.font_metrics);
+        let resolver = crate::FontMetricsResolver::new(&ir.font_metrics);
+        let cjk = content_has_cjk_chars(content);
+        let (height, ascent) = if let Some(height) = exact {
+            let ascent = if cjk {
+                CJK_EXACT_ASCENT * height
+            } else {
+                height - size * resolver.exact_line_descent_ratio(family, false, false)
+            };
+            (height, ascent)
+        } else {
+            let (ascent, _, height) =
+                resolver.word_line_ascent_descent_total_pt(family, size, cjk, auto?);
+            (height, ascent)
+        };
+        let ascent = ascent.clamp(0.0, height.max(0.0));
+        let mut line = Self {
+            size,
+            ascent,
+            descent: height - ascent,
+        };
+        // Word places a paragraph border and its padding outside the line
+        // box, in addition to the collapsed paragraph margins.
+        if let BlockNode::Heading {
+            box_style: Some(bs),
+            ..
+        } = block
+        {
+            let edge = |stroke: &Option<ir::StrokeIr>, inset: f64| {
+                let space = inset.round().clamp(0.0, 31.0);
+                match stroke {
+                    Some(s) => space + f64::from(crate::pt_to_eighth_pt(s.thickness_pt)) / 8.0,
+                    None if bs.fill.is_some() && space > 0.0 => space + 0.25,
+                    None => 0.0,
+                }
+            };
+            line.ascent += edge(&bs.borders.top, bs.inset.top);
+            line.descent += edge(&bs.borders.bottom, bs.inset.bottom);
+        }
+        Some(line)
+    }
+}
+
+/// A flattened inner block can have padding even when its outer frame has
+/// none. At a paragraph split Word needs this clearance on the cell itself:
+/// paragraph spacing only takes effect after the final line on a later page.
+pub(crate) fn split_frame_bottom_inset(
+    frame: &ir::ContainerIr,
+    ir: &DocumentIr,
+    solved: &BTreeMap<NodeId, SolvedNodeLayout>,
+) -> Option<f64> {
+    let outer = ir.layout(frame.id)?;
+    let border = frame.style.borders.bottom.as_ref().map_or(0.0, |s| {
+        f64::from(crate::pt_to_eighth_pt(s.thickness_pt)) / 8.0
+    });
+    frame
+        .body
+        .iter()
+        .filter_map(|block| {
+            let BlockNode::Paragraph { id, style, .. } = block else {
+                return None;
+            };
+            let layout = ir.layout(*id)?;
+            let lines = layout.paragraph_lines?;
+            let pitch = lines.uniform_baseline_step_pt?;
+            let [first, .., last] = layout.fragments.as_slice() else {
+                return None;
+            };
+            if first.page_idx >= last.page_idx
+                || style.exact_line_height_pt.is_none()
+                || lines.line_count < 2
+                || lines.has_tall_inline_object
+                || pitch <= 0.0
+            {
+                return None;
+            }
+            let edge = outer
+                .fragments
+                .iter()
+                .find(|f| f.page_idx == first.page_idx)?;
+            // Recover the last baseline of the first fragment from its grid.
+            // This avoids guessing the font descent from ink bounds or scripts.
+            let start = lines.first_baseline_y_pt;
+            let steps = ((first.bottom_y_pt() - start) / pitch).floor();
+            let clearance = edge.bottom_y_pt() - (start + steps * pitch);
+            if steps < 0.0 || !(0.0..pitch).contains(&clearance) {
+                return None;
+            }
+            let line = TextLine::for_block(block, ir, solved)?;
+            Some((clearance - line.descent - border).max(0.0))
+        })
+        .reduce(f64::min)
+}
+
+/// Restore a fixed-height text block's internal top and bottom air after
+/// flattening. Only use a measured single line that fits without clipping.
+fn solve_fixed_block(
+    block: &mut BlockNode,
+    ir: &DocumentIr,
+    solved: &BTreeMap<NodeId, SolvedNodeLayout>,
+    after_page_break: bool,
+) {
+    let BlockNode::Paragraph { id, style, .. } = block else {
+        return;
+    };
+    let Some(height) = style.explicit_block_height_pt else {
+        return;
+    };
+    let Some(layout) = ir.layout(*id) else { return };
+    let (Some(lines), Some(flow)) = (layout.paragraph_lines, &layout.flow) else {
+        return;
+    };
+    let BlockLayoutSpanIr::SinglePage { top_y_pt, .. } = flow.self_span else {
+        return;
+    };
+    if lines.line_count != 1 || lines.has_tall_inline_object {
+        return;
+    }
+    let Some(line) = TextLine::for_block(block, ir, solved) else {
+        return;
+    };
+    let room = height - line.ascent - line.descent;
+    if room > 0.0
+        && let BlockNode::Paragraph { style, content, .. } = block
+    {
+        // The measured baseline already includes the block's own inset, which
+        // flattening may also have propagated to the paragraph as padding.
+        let baseline = lines.first_baseline_y_pt - top_y_pt;
+        let before = (baseline - line.ascent).clamp(0.0, room);
+        let outside = (style.space_after_pt - style.pad_bottom_pt).max(0.0);
+        if after_page_break && before > 0.0 {
+            // Word suppresses w:before on w:pageBreakBefore paragraphs. Put
+            // the internal top padding in the line itself in this case.
+            let target = if crate::paragraph::content_has_cjk_chars(content) {
+                baseline / CJK_EXACT_ASCENT
+            } else {
+                let (family, size) = crate::paragraph::line_box_font(content, &ir.font_metrics);
+                let resolver = crate::FontMetricsResolver::new(&ir.font_metrics);
+                baseline + size * resolver.exact_line_descent_ratio(family, false, false)
+            };
+            let pitch = target.clamp(line.ascent + line.descent, height);
+            style.exact_line_height_pt = Some(pitch);
+            style.space_before_pt = 0.0;
+            style.space_after_pt = outside + height - pitch;
+        } else {
+            style.space_before_pt = style.space_before_pt.max(before);
+            style.space_after_pt = outside + (room - style.space_before_pt).max(0.0);
+        }
+    }
+}
+
+/// Keep a first-line correction local to this section's first paragraph.
+/// A leading explicit spacer stays intact. Negative paragraph margins cannot
+/// be written in Word, but a following measured gap can absorb the remainder.
+pub(crate) fn solve_section_start_spacing(
+    blocks: &mut [BlockNode],
+    ir: &DocumentIr,
+    solved: &BTreeMap<NodeId, SolvedNodeLayout>,
+    page: PageVerticalBand,
+) {
+    let mut top = page.content_top_pt;
+    for block in blocks {
+        let BlockNode::Paragraph {
+            id, content, style, ..
+        } = block
+        else {
+            break;
+        };
+        if content.is_empty()
+            && style.resolved_font_size_pt.is_none()
+            && let Some(height) = style.line_spacing_pt
+        {
+            top += height + style.space_before_pt + style.space_after_pt;
+            continue;
+        }
+        if style.explicit_top_edge_pt.is_none() || style.explicit_block_height_pt.is_some() {
+            break;
+        }
+        let Some(lines) = ir.layout(*id).and_then(|l| l.paragraph_lines) else {
+            break;
+        };
+        if lines.has_tall_inline_object {
+            break;
+        }
+        let Some(line) = TextLine::for_block(block, ir, solved) else {
+            break;
+        };
+        let gap = lines.first_baseline_y_pt - top - line.ascent;
+        if gap.abs() <= line.size
+            && let BlockNode::Paragraph { style, .. } = block
+        {
+            style.space_before_pt = gap.max(0.0);
+            if style.space_after_pt > 0.0 {
+                style.space_after_pt = (style.space_after_pt + gap.min(0.0)).max(0.0);
+            }
+        }
+        break;
+    }
+}
+
+/// Solve measured heading and paragraph transitions once the surrounding
+/// container has chosen each paragraph's final automatic or fixed pitch.
+pub fn solve_heading_flow_spacing(
+    blocks: &mut [BlockNode],
+    ir: &DocumentIr,
+    solved_nodes: &mut BTreeMap<NodeId, SolvedNodeLayout>,
+) {
+    let mut page_break = false;
+    for block in blocks.iter_mut() {
+        let after_page_break = page_break;
+        page_break = matches!(block, BlockNode::PageBreak);
+        let BlockNode::Heading { id, content, .. } = block else {
+            solve_fixed_block(block, ir, solved_nodes, after_page_break);
+            continue;
+        };
+        let id = *id;
+        let Some(layout) = ir.layout(id) else {
+            continue;
+        };
+        let Some(lines) = layout.paragraph_lines else {
+            continue;
+        };
+        if id.is_unset() || lines.has_tall_inline_object {
+            continue;
+        }
+        if lines.line_count > 1
+            && let Some(step) = lines.uniform_baseline_step_pt
+            && step >= 1.2 * crate::paragraph::line_box_font(content, &ir.font_metrics).1
+        {
+            solved_nodes.entry(id).or_default().heading_exact_line_dxa = Some(pt_to_dxa(step));
+        }
+        // Frame lowering measured the distance to the first text span.
+        // Convert that distance into a margin above Word's actual line box.
+        if let Some(node) = solved_nodes.get(&id)
+            && node.flow_frame_heading
+            && let Some(before) = node.before_dxa
+            && let Some((_, top)) = layout.span.start_page_and_top_y()
+            && let Some(line) = TextLine::for_block(block, ir, solved_nodes)
+        {
+            let gap = dxa_to_pt(before) + lines.first_baseline_y_pt - top - line.ascent;
+            solved_nodes.entry(id).or_default().before_dxa = Some(pt_to_dxa(gap.max(0.0)));
+        }
+    }
 
     for idx in 0..blocks.len().saturating_sub(1) {
         let a_is_heading = matches!(blocks[idx], BlockNode::Heading { .. });
         let b_is_heading = matches!(blocks[idx + 1], BlockNode::Heading { .. });
-        if !a_is_heading && !b_is_heading {
-            continue;
+        // The list wrapper has no text baseline. A heading followed by a
+        // list shares a transition with the first item's actual paragraph.
+        let first_item = match &blocks[idx + 1] {
+            BlockNode::Enum { items, .. } => items.first().and_then(|i| i.blocks.first()),
+            BlockNode::List { items, .. } => items.first().and_then(|i| i.blocks.first()),
+            _ => None,
+        }
+        .filter(|item| {
+            matches!(item, BlockNode::Paragraph { .. })
+                && (a_is_heading
+                    || matches!(&blocks[idx], BlockNode::Paragraph { style, .. }
+                    if style.sticky && style.align == ir::HAlignIr::Center))
+                && ir
+                    .layout(item.node_id())
+                    .is_some_and(|l| l.paragraph_lines.is_some())
+        });
+        let next = first_item.unwrap_or(&blocks[idx + 1]);
+        if !a_is_heading && !b_is_heading && first_item.is_none() {
+            let explicit = |block: &BlockNode| {
+                matches!(block,
+                    BlockNode::Paragraph { style, .. }
+                    if style.explicit_top_edge_pt.is_some() && style.explicit_block_height_pt.is_none()
+                )
+            };
+            // Preserve ordinary paragraph joins and container padding. The
+            // measured transition replaces only an existing positive gap.
+            if !explicit(&blocks[idx])
+                || !explicit(&blocks[idx + 1])
+                || !matches!(&blocks[idx], BlockNode::Paragraph { style, .. }
+                    if style.space_after_pt > 0.0 && style.pad_bottom_pt == 0.0)
+            {
+                continue;
+            }
         }
 
         let id_a = blocks[idx].node_id();
-        let id_b = blocks[idx + 1].node_id();
+        let id_b = next.node_id();
         if id_a.is_unset() || id_b.is_unset() {
             continue;
         }
@@ -644,33 +882,46 @@ pub fn solve_heading_flow_spacing(
             continue;
         }
 
-        let a_next_is_para = matches!(blocks[idx + 1], BlockNode::Paragraph { .. });
-        let b_next_is_para = matches!(blocks.get(idx + 2), Some(BlockNode::Paragraph { .. }));
-        let metrics_a = text_block_word_ascent_descent(&blocks[idx], a_next_is_para, solved_nodes);
-        let metrics_b =
-            text_block_word_ascent_descent(&blocks[idx + 1], b_next_is_para, solved_nodes);
+        let metrics_a = TextLine::for_block(&blocks[idx], ir, solved_nodes);
+        let metrics_b = TextLine::for_block(next, ir, solved_nodes);
 
-        let needed_pt = if let (Some((_, _, d_word_a)), Some((_, a_word_b, _))) =
-            (metrics_a, metrics_b)
-            && let (Some(pl_a), Some(pl_b)) =
-                (lay_a.paragraph_lines.as_ref(), lay_b.paragraph_lines.as_ref())
+        let needed_pt = if let (Some(a), Some(b)) = (metrics_a, metrics_b)
+            && let (Some(pl_a), Some(pl_b)) = (
+                lay_a.paragraph_lines.as_ref(),
+                lay_b.paragraph_lines.as_ref(),
+            )
             && pl_b.first_baseline_y_pt > pl_a.last_baseline_y_pt
+            && !pl_a.has_tall_inline_object
+            && !pl_b.has_tall_inline_object
         {
-            (pl_b.first_baseline_y_pt - pl_a.last_baseline_y_pt - d_word_a - a_word_b)
+            (pl_b.first_baseline_y_pt - pl_a.last_baseline_y_pt - a.descent - b.ascent)
                 .clamp(0.0, 150.0)
+        } else if first_item.is_some() || (!a_is_heading && !b_is_heading) {
+            continue;
         } else {
             let ink_bottom_a = match metrics_a {
-                Some((sz_a, _, d_word_a)) => (d_word_a - 0.20 * sz_a).max(0.0),
+                Some(a) => (a.descent - 0.20 * a.size).max(0.0),
                 None => WordBlockVerticalBox::for_block(&blocks[idx], 11.0).ink_bottom_offset_pt,
             };
             let ink_top_b = match metrics_b {
-                Some((sz_b, a_word_b, _)) => (a_word_b - 0.80 * sz_b).max(0.0),
+                Some(b) => (b.ascent - 0.80 * b.size).max(0.0),
                 None => WordBlockVerticalBox::for_block(&blocks[idx + 1], 11.0).ink_top_offset_pt,
             };
             (span_gap_pt - ink_bottom_a - ink_top_b).clamp(0.0, 150.0)
         };
 
         let needed_dxa = pt_to_dxa(needed_pt);
+        if first_item.is_some() {
+            // Tight-list cell rendering may trim the preceding paragraph's
+            // trailing space. Give the measured gap one owner on the list.
+            solved_nodes.entry(id_b).or_default().before_dxa = Some(needed_dxa);
+            if let BlockNode::Paragraph { style, .. } = &mut blocks[idx] {
+                style.space_after_pt = 0.0;
+            } else {
+                solved_nodes.entry(id_a).or_default().after_dxa = Some(0);
+            }
+            continue;
+        }
 
         match (a_is_heading, b_is_heading) {
             (true, true) => {
@@ -689,10 +940,102 @@ pub fn solve_heading_flow_spacing(
             }
             (true, false) => {
                 solved_nodes.entry(id_a).or_default().after_dxa = Some(needed_dxa);
+                if let BlockNode::Paragraph { style, .. } = &mut blocks[idx + 1] {
+                    style.space_before_pt = style.space_before_pt.min(needed_pt);
+                }
             }
-            (false, false) => unreachable!(),
+            (false, false) => {
+                if let BlockNode::Paragraph { style, .. } = &mut blocks[idx] {
+                    style.space_after_pt = needed_pt;
+                }
+            }
         }
     }
+    for end in 0..blocks.len() {
+        if let Some(extent) = ir
+            .layout(blocks[end].node_id())
+            .and_then(|l| l.fixed_text_block)
+            && let Some(start) = blocks[..=end]
+                .iter()
+                .rposition(|b| b.node_id() == extent.first)
+        {
+            let _ = solve_fixed_text_group(
+                &mut blocks[start..=end],
+                extent.height_pt,
+                ir,
+                solved_nodes,
+            );
+        }
+    }
+}
+
+/// Keep the original paragraphs and headings. Reserve only the unused space
+/// above the first line and below the last line of a measured, single-page
+/// wrapper. Existing adjacent paragraph gaps may already include that space.
+fn solve_fixed_text_group(
+    blocks: &mut [BlockNode],
+    height: f64,
+    ir: &DocumentIr,
+    solved: &mut BTreeMap<NodeId, SolvedNodeLayout>,
+) -> Option<()> {
+    let first = blocks.first()?;
+    let last = blocks.last()?;
+    let layout = ir.layout(last.node_id())?;
+    let BlockLayoutSpanIr::SinglePage {
+        page_idx,
+        top_y_pt,
+        bottom_y_pt,
+        ..
+    } = layout.flow.as_ref()?.self_span
+    else {
+        return None;
+    };
+    if (bottom_y_pt - top_y_pt - height).abs() > 0.1 {
+        return None;
+    }
+    for b in blocks.iter() {
+        let layout = ir.layout(b.node_id())?;
+        if !matches!(layout.span, BlockLayoutSpanIr::SinglePage { page_idx: p, .. } if p == page_idx)
+            || layout.paragraph_lines?.has_tall_inline_object
+        {
+            return None;
+        }
+    }
+    let above = ir
+        .layout(first.node_id())?
+        .paragraph_lines?
+        .first_baseline_y_pt
+        - top_y_pt
+        - TextLine::for_block(first, ir, solved)?.ascent;
+    let below = bottom_y_pt
+        - layout.paragraph_lines?.last_baseline_y_pt
+        - TextLine::for_block(last, ir, solved)?.descent;
+    if above + below < 0.0 || above.max(below) > height {
+        return None;
+    }
+    for (i, before, gap) in [(0, true, above), (blocks.len() - 1, false, below)] {
+        match &mut blocks[i] {
+            BlockNode::Heading { id, .. } => {
+                let node = solved.entry(*id).or_default();
+                let margin = if before {
+                    &mut node.before_dxa
+                } else {
+                    &mut node.after_dxa
+                };
+                *margin = Some(margin.unwrap_or(0).max(pt_to_dxa(gap)));
+            }
+            BlockNode::Paragraph { style, .. } => {
+                let margin = if before {
+                    &mut style.space_before_pt
+                } else {
+                    &mut style.space_after_pt
+                };
+                *margin = margin.max(gap);
+            }
+            _ => {}
+        }
+    }
+    Some(())
 }
 
 /// Solve inter-item `w:before` spacing inside `BlockNode::Enum` / `BlockNode::List` whenever an
@@ -968,6 +1311,276 @@ mod tests {
     use super::*;
     use ir::{FlowMeasureIr, NodeReferenceLayout};
 
+    fn measured_paragraph(doc: &mut DocumentIr, baseline: f64, size: f64) -> BlockNode {
+        let id = NodeId(doc.reference_layout.len() as u32 + 1);
+        let span = BlockLayoutSpanIr::SinglePage {
+            page_idx: 0,
+            top_y_pt: baseline - 0.8 * size,
+            bottom_y_pt: baseline + 0.2 * size,
+            x_pt: 0.0,
+        };
+        doc.reference_layout.insert(
+            id,
+            NodeReferenceLayout {
+                span,
+                flow: Some(FlowMeasureIr {
+                    self_span: span,
+                    ..Default::default()
+                }),
+                paragraph_lines: Some(ir::ParagraphLineMetricsIr {
+                    line_count: 1,
+                    first_baseline_y_pt: baseline,
+                    last_baseline_y_pt: baseline,
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        BlockNode::Paragraph {
+            id,
+            content: vec![ir::InlineNode::Text(ir::TextRunIr {
+                text: "标题".to_owned(),
+                font_family: Some("SimSun".into()),
+                font_size_pt: Some(size),
+                ..Default::default()
+            })],
+            style: ParagraphStyleIr {
+                resolved_font_size_pt: Some(size),
+                explicit_top_edge_pt: Some(0.88 * size),
+                space_after_pt: 0.0,
+                ..Default::default()
+            },
+            bookmark: None,
+        }
+    }
+
+    #[test]
+    fn split_cell_reserves_only_the_clearance_outside_the_last_line_box() {
+        let mut doc = DocumentIr::default();
+        let mut body = measured_paragraph(&mut doc, 100.0, 12.0);
+        if let BlockNode::Paragraph { style, .. } = &mut body {
+            style.exact_line_height_pt = Some(20.0);
+        }
+        let mut frame = ir::ContainerIr {
+            id: NodeId(20),
+            style: Default::default(),
+            body: vec![body],
+            width_pt: None,
+            height_pt: None,
+            explicit_height_pt: None,
+            trailing_space_fr: None,
+            align: ir::HAlignIr::Left,
+            left_indent_pt: 0.0,
+            breakable: true,
+            sticky: false,
+        };
+        frame.style.borders.bottom = Some(ir::StrokeIr::default());
+        let id = frame.body[0].node_id();
+        let fragment = |page_idx, top_y_pt, height_pt| ir::LayoutFragmentIr {
+            page_idx,
+            top_y_pt,
+            height_pt,
+            ..Default::default()
+        };
+        doc.push_layout_fragment(frame.id, fragment(0, 60.0, 68.0));
+        doc.push_layout_fragment(frame.id, fragment(1, 60.0, 45.0));
+        let lines = doc.layout_mut(id).paragraph_lines.as_mut().unwrap();
+        lines.line_count = 3;
+        lines.uniform_baseline_step_pt = Some(20.0);
+        lines.last_baseline_y_pt = 78.0;
+        doc.push_layout_fragment(id, fragment(0, 90.0, 34.0));
+        let solved = BTreeMap::new();
+        assert_eq!(split_frame_bottom_inset(&frame, &doc, &solved), None);
+        doc.push_layout_fragment(id, fragment(1, 65.0, 16.0));
+        // The last baseline on page one is 120pt. Of the remaining 8pt,
+        // 3.6pt is in the exact line and 1pt in the bottom border.
+        let gap = split_frame_bottom_inset(&frame, &doc, &solved).unwrap();
+        assert!((gap - 3.4).abs() < 0.01);
+    }
+
+    #[test]
+    fn centered_title_uses_first_item_baseline_for_the_gap_before_a_tight_list() {
+        let mut doc = DocumentIr::default();
+        let mut title = measured_paragraph(&mut doc, 93.08, 16.0);
+        let mut first = measured_paragraph(&mut doc, 120.56, 12.0);
+        let first_id = first.node_id();
+        if let BlockNode::Paragraph { style, .. } = &mut title {
+            style.sticky = true;
+            style.align = ir::HAlignIr::Center;
+            style.exact_line_height_pt = Some(23.4);
+            style.space_after_pt = 0.5;
+        }
+        if let BlockNode::Paragraph { style, .. } = &mut first {
+            style.exact_line_height_pt = Some(23.4);
+        }
+        doc.blocks = vec![
+            title,
+            BlockNode::Enum {
+                id: NodeId(9),
+                tight: true,
+                level: 0,
+                indent_pt: 0.0,
+                hanging_pt: 0.0,
+                spacing_pt: Some(0.0),
+                items: vec![ir::EnumItemIr {
+                    number: Some(1),
+                    marker_text: "1.".into(),
+                    marker_runs: Vec::new(),
+                    marker_align: ir::HAlignIr::Left,
+                    marker_offset_pt: 0.0,
+                    blocks: vec![first],
+                }],
+            },
+        ];
+        let word = crate::WordDocument::from_ir(&doc);
+        assert_eq!(
+            word.solved_before_dxa(first_id),
+            Some(pt_to_dxa(27.48 - 23.4))
+        );
+        let BlockNode::Paragraph { style, .. } = &word.blocks[0] else {
+            unreachable!()
+        };
+        assert_eq!(style.space_after_pt, 0.0);
+
+        // A continuation on the next page does not imply a same-page gap.
+        let layout = doc.layout_mut(first_id);
+        if let BlockLayoutSpanIr::SinglePage { page_idx, .. } = &mut layout.span {
+            *page_idx = 1;
+        }
+        let word = crate::WordDocument::from_ir(&doc);
+        assert_eq!(word.solved_before_dxa(first_id), None);
+    }
+
+    #[test]
+    fn leading_spacer_and_baseline_gaps_survive_single_line_title_normalization() {
+        let mut doc = DocumentIr::default();
+        doc.page_setup.margin_top_pt = 72.0;
+        let spacer = BlockNode::Paragraph {
+            id: NodeId(10),
+            content: Vec::new(),
+            style: ParagraphStyleIr {
+                line_spacing_pt: Some(37.0),
+                space_after_pt: 0.0,
+                ..Default::default()
+            },
+            bookmark: None,
+        };
+        let mut first = measured_paragraph(&mut doc, 123.08, 16.0);
+        let mut second = measured_paragraph(&mut doc, 182.24, 18.0);
+        let mut third = measured_paragraph(&mut doc, 225.12, 14.0);
+        if let BlockNode::Paragraph { style, .. } = &mut first {
+            style.space_after_pt = 30.0;
+        }
+        if let BlockNode::Paragraph { style, .. } = &mut second {
+            style.space_after_pt = 17.0;
+        }
+        if let BlockNode::Paragraph { style, .. } = &mut third {
+            style.exact_line_height_pt = Some(25.0);
+        }
+        doc.blocks = vec![spacer, first, second, third];
+        let word = crate::WordDocument::from_ir(&doc);
+        let style = |i: usize| match &word.blocks[i] {
+            BlockNode::Paragraph { style, .. } => style,
+            _ => unreachable!(),
+        };
+        assert_eq!(style(0).line_spacing_pt, Some(37.0));
+        assert_eq!(style(0).space_after_pt, 0.0);
+        let y = 72.0 + 37.0 + 16.0 * 1.3 + style(1).space_after_pt;
+        let second_line = TextLine::for_block(&word.blocks[2], &doc, &word.solved_nodes).unwrap();
+        assert!((y + second_line.ascent - 182.24).abs() < 0.05);
+        let y = y + 18.0 * 1.3 + style(2).space_after_pt;
+        assert!((y + 25.0 * 0.82 - 225.12).abs() < 0.05);
+    }
+
+    #[test]
+    fn fixed_block_reserves_height_and_does_not_add_its_inset_twice() {
+        let mut doc = DocumentIr::default();
+        let mut para = measured_paragraph(&mut doc, 98.0, 16.0);
+        if let BlockNode::Paragraph { style, .. } = &mut para {
+            style.explicit_block_height_pt = Some(40.0);
+            style.space_before_pt = 3.0;
+            style.pad_bottom_pt = 3.0;
+        }
+        let layout = doc.reference_layout.get_mut(&para.node_id()).unwrap();
+        layout.flow.as_mut().unwrap().self_span = BlockLayoutSpanIr::SinglePage {
+            page_idx: 0,
+            top_y_pt: 72.0,
+            bottom_y_pt: 112.0,
+            x_pt: 0.0,
+        };
+        doc.blocks = vec![para];
+        let word = crate::WordDocument::from_ir(&doc);
+        let BlockNode::Paragraph { style, .. } = &word.blocks[0] else {
+            unreachable!()
+        };
+        let line = TextLine::for_block(&word.blocks[0], &doc, &word.solved_nodes).unwrap();
+        assert!((style.space_before_pt + line.ascent - 26.0).abs() < 0.05);
+        let used = style.space_before_pt + 16.0 * 1.3 + style.space_after_pt;
+        assert!((used - 40.0).abs() < 0.05);
+
+        doc.blocks.insert(0, BlockNode::PageBreak);
+        let word = crate::WordDocument::from_ir(&doc);
+        let BlockNode::Paragraph { style, .. } = &word.blocks[1] else {
+            unreachable!()
+        };
+        assert_eq!(style.space_before_pt, 0.0);
+        let pitch = style.exact_line_height_pt.unwrap();
+        assert!((pitch + style.space_after_pt - 40.0).abs() < 0.05);
+        assert!((pitch * CJK_EXACT_ASCENT - 26.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn multiline_heading_uses_measured_pitch_unless_it_has_tall_inline_objects() {
+        let mut doc = DocumentIr::default();
+        let BlockNode::Paragraph { id, content, .. } = measured_paragraph(&mut doc, 92.0, 14.0)
+        else {
+            unreachable!()
+        };
+        let mut decoration = ir::ContainerStyleIr::default();
+        decoration.inset.bottom = 2.0;
+        decoration.borders.bottom = Some(ir::StrokeIr::default());
+        doc.blocks.push(BlockNode::Heading {
+            id,
+            content,
+            level: 1,
+            numbering: None,
+            numbering_runs: Vec::new(),
+            align: ir::HAlignIr::Left,
+            left_indent_pt: 0.0,
+            hanging_indent_pt: 0.0,
+            box_style: Some(decoration),
+            bookmark: None,
+        });
+        let mut body = measured_paragraph(&mut doc, 143.0, 12.0);
+        if let BlockNode::Paragraph { style, .. } = &mut body {
+            style.exact_line_height_pt = Some(23.4);
+            style.space_before_pt = 7.0;
+        }
+        doc.blocks.push(body);
+        for tall in [false, true] {
+            let layout = doc.reference_layout.get_mut(&id).unwrap();
+            let lines = layout.paragraph_lines.as_mut().unwrap();
+            lines.line_count = 2;
+            lines.last_baseline_y_pt = 113.0;
+            lines.uniform_baseline_step_pt = Some(21.0);
+            lines.has_tall_inline_object = tall;
+            let word = crate::WordDocument::from_ir(&doc);
+            assert_eq!(
+                word.node(id).and_then(|n| n.heading_exact_line_dxa),
+                (!tall).then_some(420)
+            );
+            if !tall {
+                let BlockNode::Paragraph { style, .. } = &word.blocks[1] else {
+                    unreachable!()
+                };
+                let gap = dxa_to_pt(word.solved_after_dxa(id).unwrap()).max(style.space_before_pt);
+                // Heading descent, border + padding, collapsed margins and body ascent.
+                let step = 21.0 * 0.18 + 3.0 + gap + 23.4 * 0.82;
+                assert!((step - 30.0).abs() < 0.05);
+            }
+        }
+    }
+
     #[test]
     fn cross_page_list_gap_uses_actual_page_setup_dimensions() {
         let small_page = PageSetupIr {
@@ -1122,6 +1735,7 @@ mod tests {
                 id: h1_id,
                 level: 1,
                 numbering: None,
+                numbering_runs: Vec::new(),
                 content: vec![InlineNode::Text(TextRunIr {
                     text: "Chapter 1".to_string(),
                     font_size_pt: Some(16.0),
@@ -1367,6 +1981,7 @@ mod tests {
                 id: h1_id,
                 level: 1,
                 numbering: None,
+                numbering_runs: Vec::new(),
                 content: mk_run("1 引言", "SimHei", 15.0),
                 align: HAlignIr::Left,
                 left_indent_pt: 0.0,
@@ -1378,6 +1993,7 @@ mod tests {
                 id: h2_id,
                 level: 2,
                 numbering: None,
+                numbering_runs: Vec::new(),
                 content: mk_run("1.1 背景", "SimHei", 14.0),
                 align: HAlignIr::Left,
                 left_indent_pt: 0.0,
@@ -1403,6 +2019,7 @@ mod tests {
                 id: h2_next_id,
                 level: 2,
                 numbering: None,
+                numbering_runs: Vec::new(),
                 content: mk_run("1.2 内容", "SimHei", 14.0),
                 align: HAlignIr::Left,
                 left_indent_pt: 0.0,

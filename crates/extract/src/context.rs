@@ -45,6 +45,8 @@ pub(crate) struct LayoutStore {
     pub(crate) next_node_id: u32,
     /// Semantic provenance table (`NodeId -> NodeOrigin`).
     pub(crate) origins: BTreeMap<NodeId, NodeOrigin>,
+    /// Flattened padding wrappers can end before the last frame of a list.
+    pub(crate) list_right_insets: HashMap<u128, f64>,
     /// Reference layout measurements (`NodeId -> NodeReferenceLayout`).
     pub(crate) reference_layout: BTreeMap<NodeId, NodeReferenceLayout>,
     /// Stack of active semantic parent `NodeId`s during recursive block extraction.
@@ -71,6 +73,7 @@ impl Default for LayoutStore {
         Self {
             next_node_id: 1,
             origins: BTreeMap::new(),
+            list_right_insets: HashMap::new(),
             reference_layout: BTreeMap::new(),
             parent_node_stack: Vec::new(),
             content_left_pt: 70.866,
@@ -106,8 +109,10 @@ pub(crate) struct AnchorState {
     pub(crate) next_equation_number: usize,
     /// Set of locations already emitted as unsupported so we don't duplicate badges.
     pub(crate) seen_unsupported_locs: HashSet<Location>,
-    /// Pending list/enum marker text from an orphaned `PdfMarkerTag(ListItemLabel)`.
-    pub(crate) pending_list_marker: Option<String>,
+    /// Realized lists whose opening tags ended at a hard frame boundary.
+    pub(crate) split_lists: Vec<(Location, typst::foundations::Content)>,
+    /// Unpaired label and shaped runs of a detached list item.
+    pub(crate) pending_list_marker: Option<(String, Vec<ir::TextRunIr>)>,
     /// Open `FrameItem::Group` that split across a page/column boundary with unclosed tags.
     pub(crate) pending_split_group: Option<frame_tree::PendingSplitGroup>,
     /// Paragraph tags still open when a hard layout group ended.
@@ -132,6 +137,7 @@ impl Default for AnchorState {
             next_equation_number: 1,
             seen_unsupported_locs: HashSet::new(),
             pending_list_marker: None,
+            split_lists: Vec::new(),
             pending_split_group: None,
             split_paragraphs: HashMap::new(),
             group_tree_depth: 0,

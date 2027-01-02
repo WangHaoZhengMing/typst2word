@@ -61,12 +61,23 @@ pub enum ScriptKindIr {
     Super,
 }
 
+/// Horizontal advance and unscaled ink bounds, in the face's design units.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GlyphMetricsIr {
+    pub advance: u16,
+    pub x_min: i16,
+    pub x_max: i16,
+}
+
 /// Intrinsic OpenType/TrueType binary table metrics extracted from a resolved `typst::text::Font`.
 ///
 /// Stores pure font-binary design units (`head.unitsPerEm`, `hhea`, `OS/2`, `GSUB`, `post`) and
 /// host OS installation status without any Microsoft Word `dxa` / `w:line` / `1.3x` heuristics.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FontFaceMetricsIr {
+    /// Metrics for the subset of used letters and symbols requiring exact widths.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub glyphs: BTreeMap<char, GlyphMetricsIr>,
     /// `head.unitsPerEm` (design units per em, typically `1000` or `2048`).
     pub upem: u16,
     /// `hhea.ascender` in design units.

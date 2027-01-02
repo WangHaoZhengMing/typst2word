@@ -263,6 +263,7 @@ mod tests {
         // 1) System-installed CJK font (`PingFang SC`) uses binary `hhea_span * 1.3` (`1.820`)
         //    and measured `uniform_baseline_step_pt` (`16.61pt`) -> `w:line = 199`.
         let pf_face = ir::FontFaceMetricsIr {
+            glyphs: Default::default(),
             upem: 1000,
             hhea_ascender: 1060,
             hhea_descender: -340,
@@ -299,6 +300,7 @@ mod tests {
         // 2) Embedded-only font (`Libertinus Serif`, `is_system_installed == false`) falls back
         //    to Word's `fontTable.xml` substitute (`Times New Roman`, `M_word = 1.150`) -> `274`.
         let lib_face = ir::FontFaceMetricsIr {
+            glyphs: Default::default(),
             upem: 1000,
             hhea_ascender: 891,
             hhea_descender: -216,
@@ -596,7 +598,7 @@ mod tests {
         .expect("Knuth-Plass shrunk lines should produce glue adjustments");
         assert!(solved_pad.iter().any(|it| matches!(
             it,
-            ParagraphInlineConstruct::AdjustedText {
+            ParagraphInlineConstruct::Text {
                 char_spacing_dxa: Some(d),
                 ..
             } if *d < 0
@@ -621,9 +623,10 @@ mod tests {
         .expect("CJK+Latin mixed paragraph should shrink spaces and fullwidth comma on Line 1");
         assert!(solved_mix.iter().any(|it| matches!(
             it,
-            ParagraphInlineConstruct::AdjustedText {
+            ParagraphInlineConstruct::Text {
                 run,
                 char_spacing_dxa: Some(d),
+                ..
             } if run.text == "，" && *d < -40
         )));
 
@@ -642,9 +645,10 @@ mod tests {
         .expect("CJK kinsoku paragraph should shrink fullwidth punctuation on Lines 1 & 2");
         assert!(solved_kin.iter().any(|it| matches!(
             it,
-            ParagraphInlineConstruct::AdjustedText {
+            ParagraphInlineConstruct::Text {
                 run,
                 char_spacing_dxa: Some(d),
+                ..
             } if run.text == "号" && *d < -60
         )));
 
@@ -775,6 +779,7 @@ mod tests {
         faces.insert(
             "CustomCjkAat".to_string(),
             ir::FontFaceMetricsIr {
+                glyphs: Default::default(),
                 upem: 1000,
                 hhea_ascender: 900,
                 hhea_descender: -200,
@@ -793,6 +798,7 @@ mod tests {
         faces.insert(
             "CustomLatinSans".to_string(),
             ir::FontFaceMetricsIr {
+                glyphs: Default::default(),
                 upem: 2048,
                 hhea_ascender: 1854,
                 hhea_descender: -434,

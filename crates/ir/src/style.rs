@@ -89,6 +89,9 @@ pub struct ParagraphStyleIr {
     /// Fixed line box for text with explicit edges on a uniform baseline grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exact_line_height_pt: Option<f64>,
+    /// Explicit height of a one-paragraph Typst block, independent of its line spacing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_block_height_pt: Option<f64>,
     /// Extra bottom padding (`pt`) inherited from an enclosing unstyled `#pad` / `#block(inset: ...)`.
     #[serde(default, skip_serializing_if = "is_zero_f64")]
     pub pad_bottom_pt: f64,
@@ -126,6 +129,7 @@ impl Default for ParagraphStyleIr {
             resolved_par_leading_pt: None,
             explicit_top_edge_pt: None,
             exact_line_height_pt: None,
+            explicit_block_height_pt: None,
             pad_bottom_pt: 0.0,
             locale: None,
             dir: None,

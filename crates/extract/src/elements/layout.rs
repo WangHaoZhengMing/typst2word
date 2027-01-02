@@ -197,7 +197,7 @@ impl<'a> ExtractorContext<'a> {
             ctx.extract_blocks_from_nodes(children, list_level, inherited_align)
         });
 
-        Self::apply_padding_to_child_blocks(
+        self.apply_padding_to_child_blocks(
             &mut child_blocks,
             pad_left_pt,
             pad_right_pt,
@@ -209,6 +209,7 @@ impl<'a> ExtractorContext<'a> {
 
     /// Propagate outer container padding (`#pad` or unstyled `#block(inset: ...)`) onto child blocks.
     pub(crate) fn apply_padding_to_child_blocks(
+        &mut self,
         child_blocks: &mut [BlockNode],
         pad_left_pt: f64,
         pad_right_pt: f64,
@@ -239,9 +240,17 @@ impl<'a> ExtractorContext<'a> {
                         style.pad_bottom_pt += pad_bottom_pt;
                     }
                 }
-                BlockNode::List { indent_pt, .. } | BlockNode::Enum { indent_pt, .. } => {
+                BlockNode::List { id, indent_pt, .. } | BlockNode::Enum { id, indent_pt, .. } => {
                     if pad_left_pt > 0.1 {
                         *indent_pt += pad_left_pt;
+                    }
+                    if pad_right_pt.abs() > 0.1 {
+                        if let Some(loc) = self.layout.origins.get(id).and_then(|o| o.typst_location) {
+                            *self.layout.list_right_insets.entry(loc).or_default() += pad_right_pt;
+                        }
+                        Self::visit_flow_paragraphs(std::slice::from_mut(b), true, &mut |style, _| {
+                            style.right_indent_pt += pad_right_pt;
+                        });
                     }
                 }
                 BlockNode::Table(t) => {

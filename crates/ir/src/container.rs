@@ -45,6 +45,13 @@ pub struct ContainerIr {
     pub width_pt: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height_pt: Option<f64>,
+    /// Resolved explicit block height. A fragment's measured height alone
+    /// does not imply the author wanted a fixed-size frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub explicit_height_pt: Option<f64>,
+    /// Fractional vertical space following the last child, e.g. `#v(1fr)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trailing_space_fr: Option<f64>,
     #[serde(default)]
     pub align: HAlignIr,
     #[serde(default)]

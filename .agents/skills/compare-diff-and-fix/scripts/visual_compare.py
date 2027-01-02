@@ -22,6 +22,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 
@@ -33,79 +34,40 @@ def find_repo_root() -> Path:
 
 
 def export_docx_to_pdf_via_word(docx_path: Path, pdf_out_path: Path) -> None:
-    container_data = Path.home() / "Library/Containers/com.microsoft.Word/Data"
-    word_sandbox_dir = (
-        container_data / "tmp" if container_data.is_dir() else Path("/private/tmp")
-    )
-    word_sandbox_dir.mkdir(parents=True, exist_ok=True)
-    pid = os.getpid()
-    temp_docx = word_sandbox_dir / f"typst2word_visual_temp_{pid}.docx"
-    temp_pdf = word_sandbox_dir / f"typst2word_visual_temp_{pid}.pdf"
-
-    if temp_pdf.exists():
-        temp_pdf.unlink()
-    shutil.copy2(docx_path, temp_docx)
-
-    was_running = (
-        subprocess.run(
-            ["pgrep", "-x", "Microsoft Word"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        ).returncode
-        == 0
-    )
-    if not was_running:
-        subprocess.run(
-            ["open", "-g", "-j", "-a", "Microsoft Word"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=True,
-        )
-
-    applescript = f'''
-    with timeout of 30 seconds
-    tell application "Microsoft Word"
-        try
-            set startup dialog to false
-        end try
-        set prevAlerts to display alerts
-        set display alerts to alerts none
-        try
-            open POSIX file "{temp_docx}" with read only without add to recent files
-            set targetDoc to active document
-            save as targetDoc file name "{temp_pdf}" file format format PDF without add to recent files
-            close targetDoc saving no
-        on error errMsg number errNum
-            try
-                set display alerts to prevAlerts
-            end try
-            error errMsg number errNum
-        end try
-        try
-            set display alerts to prevAlerts
-        end try
-    end tell
-    end timeout
-    '''
-    try:
-        subprocess.run(["osascript", "-e", applescript], check=True, timeout=35)
-        if not temp_pdf.exists():
-            raise RuntimeError(f"Microsoft Word did not produce PDF at {temp_pdf}")
+    """Export a uniquely named disposable copy, even when other Word documents are open."""
+    container = Path.home() / "Library/Containers/com.microsoft.Word/Data"
+    stage = container / "tmp" if container.is_dir() else Path("/private/tmp")
+    stage.mkdir(parents=True, exist_ok=True)
+    script = """
+    on run argv
+        set srcPath to item 1 of argv
+        set outPath to item 2 of argv
+        set docName to item 3 of argv
+        with timeout of 90 seconds
+            tell application "Microsoft Word"
+                open POSIX file srcPath with read only without add to recent files
+                set targetDoc to document docName
+                try
+                    save as targetDoc file name outPath file format format PDF without add to recent files
+                on error errText number errNum
+                    close targetDoc saving no
+                    error errText number errNum
+                end try
+                close targetDoc saving no
+            end tell
+        end timeout
+    end run
+    """
+    with tempfile.TemporaryDirectory(prefix="typst2word-compare-", dir=stage) as folder:
+        directory = Path(folder)
+        doc = directory / (directory.name + ".docx")
+        pdf = doc.with_suffix(".pdf")
+        shutil.copyfile(docx_path, doc)
+        subprocess.run(["osascript", "-e", script, doc, pdf, doc.name], check=True, timeout=100)
+        if not pdf.is_file():
+            raise RuntimeError("Microsoft Word did not produce a PDF")
         pdf_out_path.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(temp_pdf, pdf_out_path)
-    finally:
-        temp_docx.unlink(missing_ok=True)
-        temp_pdf.unlink(missing_ok=True)
-        if not was_running:
-            subprocess.run(
-                [
-                    "osascript",
-                    "-e",
-                    'tell application "System Events" to if exists process "Microsoft Word" then set visible of process "Microsoft Word" to false',
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+        shutil.copyfile(pdf, pdf_out_path)
 
 
 def render_pdf_pages_to_images(

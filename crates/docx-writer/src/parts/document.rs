@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 
 use crate::writer::DocxWriter;
-use word_construct::model::{BlockNode, InlineNode, PageNumberFormatIr, VAlignIr};
+use word_construct::model::{BlockNode, InlineNode, PageNumberFormatIr, TableKindIr, VAlignIr};
 use word_construct::units::{pt_to_dxa, pt_to_emu};
 
 impl<'a> DocxWriter<'a> {
@@ -64,6 +64,19 @@ impl<'a> DocxWriter<'a> {
                 self.render_sect_pr(&mut out);
                 out.push_str("</w:pPr></w:p>");
             } else {
+                // Word supplies a normal-height final paragraph after a table.
+                // A page-filling frame needs a minimal end mark to avoid a blank page.
+                if let Some(BlockNode::Table(table)) = blocks.last()
+                    && table.kind == TableKindIr::StyledContainer
+                    && (table.rows.last().is_some_and(|r| r.height_pt.is_some())
+                        || matches!(
+                            table.rows.first().and_then(|r| r.cells.first()).and_then(|c| c.blocks.first()),
+                            Some(BlockNode::Heading { id, .. })
+                                if self.doc.node(*id).is_some_and(|n| n.flow_frame_heading)
+                        ))
+                {
+                    crate::xml_helpers::write_exact_spacer_p(0, 20, false, &mut out);
+                }
                 self.render_sect_pr(&mut out);
             }
         }
@@ -301,20 +314,21 @@ impl<'a> DocxWriter<'a> {
             ""
         };
         let _ = write!(out, r#"<w:pgSz w:w="{w_dxa}" w:h="{h_dxa}"{orient}/>"#);
-        let (top_pt, bottom_pt) = if ps.v_align == VAlignIr::Top {
+        let calibration = self.options.page_margin_calibration;
+        let (top_pt, bottom_pt) = if ps.v_align == VAlignIr::Top
+            && calibration == word_construct::page_calibration::PageMarginCalibration::LegacyWord
+        {
             let (first_font, first_sz_pt, first_is_cjk, explicit_top_edge_pt) =
                 self.first_block_first_line_metrics();
-            self.options
-                .page_margin_calibration
-                .margins_for_first_line_with_metrics_and_top_edge(
-                    ps.margin_top_pt,
-                    ps.margin_bottom_pt,
-                    first_font,
-                    first_sz_pt,
-                    first_is_cjk,
-                    explicit_top_edge_pt,
-                    &self.doc.font_metrics,
-                )
+            calibration.margins_for_first_line_with_metrics_and_top_edge(
+                ps.margin_top_pt,
+                ps.margin_bottom_pt,
+                first_font,
+                first_sz_pt,
+                first_is_cjk,
+                explicit_top_edge_pt,
+                &self.doc.font_metrics,
+            )
         } else {
             (ps.margin_top_pt, ps.margin_bottom_pt)
         };

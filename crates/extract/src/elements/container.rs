@@ -1,13 +1,13 @@
 //! Styled container groups (`#block(fill: ..., stroke: ...)[...]`) ->
 //! semantic `BlockNode::Container`, 2-row `TableKindIr::StyledContainer`, or `BlockNode::ShapeBlock`.
 
-use typst::foundations::{Content, Packed, Smart, StyleChain};
+use typst::foundations::{Content, Packed, SequenceElem, Smart, StyleChain, StyledElem};
 use typst::introspection::Location;
-use typst::layout::{Abs, BlockElem, GridCell, GroupItem, Point, Size};
-use typst::model::{ParElem, TableCell};
+use typst::layout::{Abs, BlockBody, BlockElem, GridCell, GroupItem, Point, Size, Spacing, VElem};
+use typst::model::{ParElem, ParbreakElem, TableCell};
 use typst::pdf::ArtifactElem;
 use typst::syntax::Span;
-use typst::text::TextElem;
+use typst::text::{SpaceElem, TextElem};
 use typst::visualize::{CurveItem, Geometry};
 
 use crate::color::{paint_is_transparent, paint_to_hex};
@@ -25,6 +25,32 @@ pub(crate) struct SemanticContainerStyle {
     pub(crate) borders: BordersIr,
     pub(crate) uniform_stroke: Option<StrokeIr>,
     inset: SidesPtIr,
+    explicit_height_pt: Option<f64>,
+    trailing_space_fr: Option<f64>,
+}
+
+/// The layout engine consumes fractional space. Inspect the original block
+/// body while we still have it, skipping only transparent wrappers and spaces.
+/// A nested block's spacer belongs to that block, not to its parent.
+fn last_flow_child(content: &Content) -> Option<&Content> {
+    if let Some(seq) = content.to_packed::<SequenceElem>() {
+        seq.children.iter().rev().find_map(last_flow_child)
+    } else if let Some(styled) = content.to_packed::<StyledElem>() {
+        last_flow_child(&styled.child)
+    } else {
+        (!content.is::<SpaceElem>() && !content.is::<ParbreakElem>()).then_some(content)
+    }
+}
+
+fn trailing_fraction(blk: &Packed<BlockElem>, ch: StyleChain) -> Option<f64> {
+    let BlockBody::Content(body) = blk.body.get_ref(ch).as_ref()? else {
+        return None;
+    };
+    let v = last_flow_child(body)?.to_packed::<VElem>()?;
+    match v.amount {
+        Spacing::Fr(fr) if fr.get() > 0.0 && !v.weak.get(ch) => Some(fr.get()),
+        _ => None,
+    }
 }
 
 /// Fold horizontal rules around a flush, same-width frame into its cell borders.
@@ -91,6 +117,7 @@ fn fold_frame_borders(outer: &mut ContainerIr) {
     }
     outer.style.borders = combined;
     outer.style.inset = inner.style.inset;
+    outer.trailing_space_fr = outer.trailing_space_fr.or(inner.trailing_space_fr);
     outer.breakable &= inner.breakable;
     outer.sticky |= inner.sticky;
     outer.body = std::mem::take(&mut inner.body);
@@ -123,6 +150,7 @@ impl<'a> ExtractorContext<'a> {
         blk: &Packed<BlockElem>,
         ch: StyleChain,
         inset: SidesPtIr,
+        explicit_height_pt: Option<f64>,
     ) -> Option<SemanticContainerStyle> {
         let fill = blk.fill.get_ref(ch).as_ref().and_then(paint_to_hex);
         let resolved_stroke = blk.stroke.resolve(ch);
@@ -159,6 +187,8 @@ impl<'a> ExtractorContext<'a> {
             borders,
             uniform_stroke,
             inset,
+            explicit_height_pt,
+            trailing_space_fr: trailing_fraction(blk, ch),
         })
     }
 
@@ -734,13 +764,15 @@ impl<'a> ExtractorContext<'a> {
                 }));
             }
 
-            // The left/right frame owns the content padding. The first visible line
-            // can be indented, and horizontal and vertical insets are independent.
+            // Neither the empty space in a sized frame nor an indented first
+            // line measures the frame's own padding.
             let inset = if let Some(sem) = semantic_style
-                && cell_borders.left.is_some()
-                && cell_borders.right.is_some()
-                && cell_borders.top.is_none()
-                && cell_borders.bottom.is_none()
+                && (sem.trailing_space_fr.is_some()
+                    || sem.explicit_height_pt.is_some()
+                    || (cell_borders.left.is_some()
+                        && cell_borders.right.is_some()
+                        && cell_borders.top.is_none()
+                        && cell_borders.bottom.is_none()))
             {
                 sem.inset
             } else {
@@ -756,6 +788,8 @@ impl<'a> ExtractorContext<'a> {
                 },
                 width_pt: Some(width_pt),
                 height_pt: Some(frame_size.map_or(height_pt, |size| size.y.to_pt())),
+                explicit_height_pt: semantic_style.and_then(|s| s.explicit_height_pt),
+                trailing_space_fr: semantic_style.and_then(|s| s.trailing_space_fr),
                 align: inherited_align,
                 left_indent_pt: 0.0,
                 breakable,
@@ -875,7 +909,7 @@ impl<'a> ExtractorContext<'a> {
                 top: resolve_side(resolved_inset.top, avail_h),
                 bottom: resolve_side(resolved_inset.bottom, avail_h),
             };
-            let semantic_style = Self::resolve_block_elem_box_style(blk, ch, inset);
+            let semantic_style = Self::resolve_block_elem_box_style(blk, ch, inset, explicit_h_pt);
             let has_fill_or_stroke = semantic_style.is_some()
                 || blk.fill.get_ref(ch).is_some()
                 || blk
@@ -1023,24 +1057,52 @@ impl<'a> ExtractorContext<'a> {
                 bookmark: None,
             }];
         }
-        if let Some((breakable, sticky, _, _, (in_l, in_r, in_t, in_b), _)) = blk_props {
-            Self::apply_padding_to_child_blocks(&mut child_blocks, in_l, in_r, in_t, in_b);
-            let unbreakable = !breakable;
-            if sticky || unbreakable {
-                let last_idx = child_blocks.len().saturating_sub(1);
-                for (idx, b) in child_blocks.iter_mut().enumerate() {
-                    if let BlockNode::Paragraph { style, .. } = b {
-                        if unbreakable {
-                            style.breakable = false;
-                            if idx < last_idx {
-                                style.sticky = true;
-                            }
-                        }
-                        if sticky && idx == last_idx {
-                            style.sticky = true;
+        if let Some((breakable, sticky, height, _, (in_l, in_r, in_t, in_b), sem)) = blk_props {
+            if let Some(sem) = sem {
+                // Cross-page blocks have one semantic tag around several
+                // anonymous page groups. Restore the enclosing constraints
+                // before the fragments are rejoined by IR normalization.
+                if (sem.trailing_space_fr.is_some() || height.is_some())
+                    && child_blocks.iter().all(|b| matches!(b, BlockNode::Container(_)))
+                {
+                    for block in &mut child_blocks {
+                        if let BlockNode::Container(c) = block {
+                            c.style.inset = sem.inset;
+                            c.explicit_height_pt = height;
+                            c.trailing_space_fr = sem.trailing_space_fr;
                         }
                     }
                 }
+            } else if let Some(h) = height
+                && let [BlockNode::Paragraph { id, style, content, .. }] = child_blocks.as_mut_slice()
+                && !content.is_empty()
+                && self.layout.reference_layout.get(id)
+                    .and_then(|l| l.paragraph_lines)
+                    .is_none_or(|lines| lines.line_count == 1)
+            {
+                style.explicit_block_height_pt = Some(h);
+            } else if let Some(height_pt) = height
+                && let (Some(first), Some(last)) = (child_blocks.first(), child_blocks.last())
+                && child_blocks.iter().all(|block| {
+                    block.node_id().is_set()
+                        && matches!(block, BlockNode::Paragraph { .. } | BlockNode::Heading { .. })
+                })
+            {
+                let layout = self.layout.reference_layout.entry(last.node_id()).or_default();
+                layout.fixed_text_block = Some(ir::FixedTextBlockIr {
+                    first: first.node_id(),
+                    height_pt,
+                });
+            }
+            self.apply_padding_to_child_blocks(&mut child_blocks, in_l, in_r, in_t, in_b);
+            let unbreakable = !breakable;
+            if sticky || unbreakable {
+                Self::visit_flow_paragraphs(&mut child_blocks, true, &mut |style, last| {
+                    if unbreakable {
+                        style.breakable = false;
+                    }
+                    style.sticky |= if last { sticky } else { unbreakable };
+                });
             }
         }
         child_blocks

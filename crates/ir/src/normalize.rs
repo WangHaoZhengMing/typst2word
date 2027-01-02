@@ -599,6 +599,12 @@ fn merge_reference_layouts(
     };
     let dst = layouts.entry(keep_id).or_default();
     dst.fragments.extend(removed.fragments);
+    if !dst.line_origins.is_empty() || !removed.line_origins.is_empty() {
+        dst.line_origins.resize(dst.line_char_counts.len(), None);
+        dst.line_origins.extend(removed.line_origins);
+        dst.line_origins.resize(dst.line_char_counts.len() + removed.line_char_counts.len(), None);
+    }
+    dst.line_char_counts.extend(removed.line_char_counts);
     if !dst.fragments.is_empty() {
         dst.span = BlockLayoutSpanIr::from_fragments(&dst.fragments);
     } else {
@@ -680,6 +686,8 @@ fn merge_block_list_by_identity(
             };
             if let BlockNode::Container(a) = &mut blocks[i - 1] {
                 merge_reference_layouts(layouts, a.id, b.id);
+                a.trailing_space_fr = b.trailing_space_fr.or(a.trailing_space_fr);
+                a.explicit_height_pt = a.explicit_height_pt.or(b.explicit_height_pt);
                 if a.style.borders.bottom.is_none() && b.style.borders.bottom.is_some() {
                     a.style.borders.bottom = b.style.borders.bottom.take();
                 }
@@ -820,19 +828,35 @@ fn merge_continuation_child_blocks(
                 id: a_id,
                 items: a_items,
                 level: a_lvl,
+                hanging_pt: a_hanging,
                 ..
             }),
-            Some(BlockNode::Enum { level: b_lvl, .. }),
+            Some(BlockNode::Enum { id: b_id, level: b_lvl, .. }),
         ) = (a_blocks.last_mut(), b_blocks.first())
             && *a_lvl == *b_lvl
+            && same_nonzero_typst_location(origins, *a_id, *b_id) != Some(false)
         {
             if let BlockNode::Enum {
                 id: b_id,
-                items: b_items,
+                items: mut b_items,
+                hanging_pt: b_hanging,
                 ..
             } = b_blocks.remove(0)
             {
                 merge_reference_layouts(layouts, *a_id, b_id);
+                // A wider label can first appear on a later page. Preserve
+                // the shared body tab and realign narrower labels on either side.
+                let extra = b_hanging - *a_hanging;
+                if extra > 0.0 {
+                    for item in a_items.iter_mut() {
+                        item.widen_marker_column(extra);
+                    }
+                    *a_hanging = b_hanging;
+                } else if extra < 0.0 {
+                    for item in &mut b_items {
+                        item.widen_marker_column(-extra);
+                    }
+                }
                 a_items.extend(b_items);
             }
         } else if let (
@@ -840,19 +864,23 @@ fn merge_continuation_child_blocks(
                 id: a_id,
                 items: a_items,
                 level: a_lvl,
+                hanging_pt: a_hanging,
                 ..
             }),
-            Some(BlockNode::List { level: b_lvl, .. }),
+            Some(BlockNode::List { id: b_id, level: b_lvl, .. }),
         ) = (a_blocks.last_mut(), b_blocks.first())
             && *a_lvl == *b_lvl
+            && same_nonzero_typst_location(origins, *a_id, *b_id) != Some(false)
         {
             if let BlockNode::List {
                 id: b_id,
                 items: b_items,
+                hanging_pt: b_hanging,
                 ..
             } = b_blocks.remove(0)
             {
                 merge_reference_layouts(layouts, *a_id, b_id);
+                *a_hanging = a_hanging.max(b_hanging);
                 a_items.extend(b_items);
             }
         } else if let (

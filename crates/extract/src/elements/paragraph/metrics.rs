@@ -11,6 +11,69 @@ use ir::{
     is_cjk_char,
 };
 
+struct Baseline {
+    page: usize,
+    x: f64,
+    y: f64,
+    glyphs: LineGlyphs,
+    script: bool,
+}
+
+#[derive(Default)]
+struct LineGlyphs {
+    count: usize,
+    origins: Option<Vec<(char, f64)>>,
+}
+
+impl LineGlyphs {
+    fn measure(item: &typst::text::TextItem, mut pen: f64) -> Self {
+        let count = item.text.chars().filter(|ch| !ch.is_whitespace()).count();
+        let invalid = Self { count, origins: None };
+        let mut origins = Vec::with_capacity(count);
+        // A ligature, a combining cluster or visual reordering has no simple
+        // scalar-to-glyph mapping. Keep break counts even in those cases.
+        let mut byte = 0;
+        for glyph in &item.glyphs {
+            let range = glyph.range();
+            let Some(ch) = item.text.get(byte..).and_then(|s| s.chars().next()) else {
+                return invalid;
+            };
+            if range.start != byte || range.len() != ch.len_utf8() {
+                return invalid;
+            }
+            if !ch.is_whitespace() {
+                origins.push((ch, pen + glyph.x_offset.at(item.size).to_pt()));
+            }
+            byte = range.end;
+            pen += glyph.x_advance.at(item.size).to_pt();
+        }
+        Self { count, origins: (byte == item.text.len()).then_some(origins) }
+    }
+
+    fn append(&mut self, other: Self) {
+        self.count += other.count;
+        match (&mut self.origins, other.origins) {
+            (Some(points), Some(more)) => points.extend(more),
+            _ => self.origins = None,
+        }
+    }
+
+    fn into_reference(self) -> Option<ir::LineOriginsIr> {
+        let points = self.origins?;
+        let first = points.first()?.1;
+        if !points.iter().any(|&(ch, _)| is_cjk_char(ch))
+            || points.windows(2).any(|pair| pair[1].1 <= pair[0].1)
+        {
+            return None;
+        }
+        Some(ir::LineOriginsIr {
+            first_x_centipt: (first * 100.0).round() as i32,
+            text: points.iter().map(|p| p.0).collect(),
+            x_centipt: points.iter().map(|p| ((p.1 - first) * 100.0).round() as i32).collect(),
+        })
+    }
+}
+
 impl<'a> ExtractorContext<'a> {
     /// Resolve an explicit length `text(top-edge: <length>)` (`pt`) when configured.
     pub(crate) fn explicit_text_top_edge_pt(chain: StyleChain<'_>, font_pt: f64) -> Option<f64> {
@@ -55,8 +118,6 @@ impl<'a> ExtractorContext<'a> {
                 } => {
                     if Self::is_page_furniture_elem(elem)
                         || elem.is::<typst::layout::HideElem>()
-                        || elem.is::<typst::text::SubElem>()
-                        || elem.is::<typst::text::SuperElem>()
                         || elem.is::<typst::model::FootnoteElem>()
                     {
                         continue;
@@ -114,16 +175,18 @@ impl<'a> ExtractorContext<'a> {
     /// Excludes sub/superscripts, equations, footnotes, and multi-line/tall inline `#box` interiors
     /// so tall inline objects never contaminate the paragraph's text line-spacing measurement.
     pub(crate) fn collect_paragraph_line_metrics(
-        &self,
+        &mut self,
+        id: NodeId,
         nodes: &[TreeNode],
         base_font_pt: f64,
     ) -> Option<ParagraphLineMetricsIr> {
-        let mut raw_lines: Vec<(usize, f64, f64)> = Vec::new();
+        let mut raw_lines: Vec<Baseline> = Vec::new();
         let mut has_tall_inline_object = false;
         Self::walk_paragraph_baselines(
             nodes,
             self.scope.group_origin_offset,
             base_font_pt,
+            false,
             &mut raw_lines,
             &mut has_tall_inline_object,
         );
@@ -135,27 +198,65 @@ impl<'a> ExtractorContext<'a> {
         // pass (`|dy| < 3.0pt`), recording `(page_idx, line_min_x_pt, baseline_y_pt)`.
         // Avoids splitting wide (>200pt) mixed CJK/Latin lines into bogus sub-lines while keeping
         // multi-column wraps (`y` jumping back up to the next column's top) cleanly separated.
-        let mut lines: Vec<(usize, f64, f64)> = Vec::with_capacity(raw_lines.len());
+        let mut lines: Vec<Baseline> = Vec::with_capacity(raw_lines.len());
         let mut col_start = 0usize;
-        for (p, x, y) in raw_lines {
-            if let Some(&(last_p, _, last_y)) = lines.last()
-                && (p != last_p || y < last_y - 3.0)
+        // A citation can start the next line. Associate it with the nearest
+        // adjacent baseline in reading order, without giving it a line of its own.
+        let mut scripts = Vec::new();
+        for mut line in raw_lines {
+            if line.script {
+                scripts.push(line);
+                continue;
+            }
+            let mut prefix: Option<LineGlyphs> = None;
+            for raised in scripts.drain(..) {
+                if let Some(last) = lines.last_mut()
+                    && last.page == raised.page
+                    && (line.page != raised.page || (last.y - raised.y).abs() <= (line.y - raised.y).abs())
+                {
+                    last.glyphs.append(raised.glyphs);
+                } else if let Some(start) = &mut prefix {
+                    start.append(raised.glyphs);
+                } else {
+                    prefix = Some(raised.glyphs);
+                }
+            }
+            if let Some(mut start) = prefix {
+                start.append(line.glyphs);
+                line.glyphs = start;
+            }
+            if let Some(last) = lines.last()
+                && (line.page != last.page || line.y < last.y - 3.0)
             {
                 col_start = lines.len();
             }
             if let Some(existing) = lines[col_start..]
                 .iter_mut()
-                .find(|(lp, _, ly)| *lp == p && (*ly - y).abs() < 3.0)
+                .find(|prev| prev.page == line.page && (prev.y - line.y).abs() < 3.0)
             {
-                existing.1 = existing.1.min(x);
+                existing.x = existing.x.min(line.x);
+                existing.glyphs.append(line.glyphs);
             } else {
-                lines.push((p, x, y));
+                lines.push(line);
             }
         }
 
+        if let Some(last) = lines.last_mut() {
+            for raised in scripts {
+                last.glyphs.append(raised.glyphs);
+            }
+        }
         let line_count = lines.len();
-        let first_baseline_y_pt = lines.first()?.2;
-        let last_baseline_y_pt = lines.last()?.2;
+        let first_baseline_y_pt = lines.first()?.y;
+        let last_baseline_y_pt = lines.last()?.y;
+        let reference = self.layout.reference_layout.entry(id).or_default();
+        reference.line_char_counts = lines.iter().map(|line| line.glyphs.count).collect();
+        reference.line_origins = lines.iter_mut()
+            .map(|line| std::mem::take(&mut line.glyphs).into_reference())
+            .collect();
+        if reference.line_origins.iter().all(Option::is_none) {
+            reference.line_origins.clear();
+        }
 
         // Collect same-page, same-column consecutive baseline steps by comparing each visual line's
         // leftmost start coordinate (`line_min_x_pt`, where first-line indent differs by <= ~2em).
@@ -169,10 +270,9 @@ impl<'a> ExtractorContext<'a> {
         };
         let mut steps: Vec<f64> = Vec::new();
         for pair in lines.windows(2) {
-            let (p0, min_x0, y0) = pair[0];
-            let (p1, min_x1, y1) = pair[1];
-            if p0 == p1 && y1 > y0 && (min_x1 - min_x0).abs() < 120.0 {
-                let dy = y1 - y0;
+            let (a, b) = (&pair[0], &pair[1]);
+            if a.page == b.page && b.y > a.y && (b.x - a.x).abs() < 120.0 {
+                let dy = b.y - a.y;
                 if dy >= min_step && dy <= max_step {
                     steps.push(dy);
                 }
@@ -201,7 +301,8 @@ impl<'a> ExtractorContext<'a> {
         nodes: &[TreeNode],
         offset: Point,
         base_font_pt: f64,
-        lines: &mut Vec<(usize, f64, f64)>,
+        script: bool,
+        lines: &mut Vec<Baseline>,
         has_tall_inline_object: &mut bool,
     ) {
         for node in nodes {
@@ -219,7 +320,13 @@ impl<'a> ExtractorContext<'a> {
                     let raw_y = (offset.y + pos.y).to_pt() + baseline_shift_pt.unwrap_or(0.0);
                     let (page_idx, local_y, x_pt) =
                         crate::frame_tree::decode_page_and_local_y(raw_y, abs_x);
-                    lines.push((page_idx, x_pt, local_y));
+                    lines.push(Baseline {
+                        page: page_idx,
+                        x: x_pt,
+                        y: local_y,
+                        script,
+                        glyphs: LineGlyphs::measure(text, x_pt),
+                    });
                 }
                 TreeNode::Shape { shape, .. } => {
                     if shape.geometry.bbox(None).size().y.to_pt().abs() > base_font_pt * 1.35 {
@@ -248,6 +355,7 @@ impl<'a> ExtractorContext<'a> {
                         children,
                         offset + *pos,
                         base_font_pt,
+                        script,
                         lines,
                         has_tall_inline_object,
                     );
@@ -255,8 +363,6 @@ impl<'a> ExtractorContext<'a> {
                 TreeNode::Element { elem, children, .. } => {
                     if Self::is_page_furniture_elem(elem)
                         || elem.is::<typst::layout::HideElem>()
-                        || elem.is::<typst::text::SubElem>()
-                        || elem.is::<typst::text::SuperElem>()
                         || elem.is::<typst::model::FootnoteElem>()
                     {
                         continue;
@@ -272,6 +378,7 @@ impl<'a> ExtractorContext<'a> {
                         children,
                         offset,
                         base_font_pt,
+                        script || elem.is::<typst::text::SubElem>() || elem.is::<typst::text::SuperElem>(),
                         lines,
                         has_tall_inline_object,
                     );
@@ -448,8 +555,6 @@ impl<'a> ExtractorContext<'a> {
                 } => {
                     if Self::is_page_furniture_elem(elem)
                         || elem.is::<typst::layout::HideElem>()
-                        || elem.is::<typst::text::SubElem>()
-                        || elem.is::<typst::text::SuperElem>()
                         || elem.is::<typst::model::FootnoteElem>()
                         || elem.is::<typst::math::EquationElem>()
                     {

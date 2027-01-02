@@ -43,6 +43,9 @@ pub struct InlineSpan {
     pub font_family: Option<String>,
     pub font_size_pt: f64,
     pub explicit_width_pt: Option<f64>,
+    /// Extra spacing per character, in points, after Word rounding.
+    #[serde(default)]
+    pub tracking_pt: f64,
 }
 
 impl InlineSpan {
@@ -52,12 +55,19 @@ impl InlineSpan {
             font_family: None,
             font_size_pt,
             explicit_width_pt: None,
+            tracking_pt: 0.0,
         }
     }
 
     #[inline]
     pub fn with_font(mut self, family: impl Into<String>) -> Self {
         self.font_family = Some(family.into());
+        self
+    }
+
+    #[inline]
+    pub fn with_tracking(mut self, tracking_pt: f64) -> Self {
+        self.tracking_pt = tracking_pt;
         self
     }
 
@@ -297,6 +307,21 @@ pub fn tokenize_spans_with_script_policy(
     metrics: &dyn FontMetricsProvider,
     script_policy: WordScriptOverridePolicy,
 ) -> Vec<InlineToken> {
+    tokenize(spans, metrics, script_policy, true)
+}
+
+/// Start with unadjusted advances. Paragraph layout accounts for punctuation
+/// pairs across run boundaries after it knows which tokens share a line.
+pub(crate) fn tokenize_word_run(span: InlineSpan, metrics: &dyn FontMetricsProvider) -> Vec<InlineToken> {
+    tokenize(&[span], metrics, WordScriptOverridePolicy::StandardEastAsian, false)
+}
+
+fn tokenize(
+    spans: &[InlineSpan],
+    metrics: &dyn FontMetricsProvider,
+    script_policy: WordScriptOverridePolicy,
+    contextual_spacing: bool,
+) -> Vec<InlineToken> {
     let mut out = Vec::new();
     for span in spans {
         if let Some(explicit_w) = span.explicit_width_pt {
@@ -361,7 +386,7 @@ pub fn tokenize_spans_with_script_policy(
                 });
             } else if ch.is_whitespace() {
                 flush_word(&mut word_buf, &mut word_w, &mut word_char_widths, &mut out);
-                let adv = metrics.char_advance_pt(family, size, ch);
+                let adv = metrics.char_advance_pt(family, size, ch) + span.tracking_pt;
                 out.push(InlineToken {
                     text: ch.to_string(),
                     width_pt: adv,
@@ -390,16 +415,16 @@ pub fn tokenize_spans_with_script_policy(
                 // OpenType `chws` contextual halfwidth compression for adjacent fullwidth CJK punctuation:
                 // - Closing/middle followed by closing/middle or opening (`》，`, `》）`, `，（`): first is `0.5em`.
                 // - Opening preceded by opening (`（《`, `「『`): second is `0.5em`.
-                let chws_compressed_self =
-                    (is_right_punct && (next_is_right || next_is_left)) || (is_left_punct && prev_is_left);
-                let chws_adjacent_partner =
-                    (is_right_punct && prev_is_right) || (is_left_punct && (prev_is_right || next_is_left));
+                let chws_compressed_self = contextual_spacing
+                    && ((is_right_punct && (next_is_right || next_is_left)) || (is_left_punct && prev_is_left));
+                let chws_adjacent_partner = contextual_spacing
+                    && ((is_right_punct && prev_is_right) || (is_left_punct && (prev_is_right || next_is_left)));
 
                 let adv = if chws_compressed_self {
                     0.5 * size
                 } else {
                     metrics.char_advance_pt(family, size, ch)
-                };
+                } + span.tracking_pt;
                 let shrink_pt = if (is_right_punct || is_left_punct)
                     && !chws_compressed_self
                     && !chws_adjacent_partner
@@ -420,7 +445,7 @@ pub fn tokenize_spans_with_script_policy(
                     char_widths_pt: vec![adv],
                 });
             } else {
-                let adv = metrics.char_advance_pt(family, size, ch);
+                let adv = metrics.char_advance_pt(family, size, ch) + span.tracking_pt;
                 word_buf.push(ch);
                 word_w += adv;
                 word_char_widths.push(adv);

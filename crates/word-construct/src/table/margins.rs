@@ -155,6 +155,10 @@ impl WordCellMarginsDxa {
         {
             margins.top_dxa = 0;
             margins.bottom_dxa = 0;
+        } else if has_explicit_row_height && role == TableCellRole::StyledContainer {
+            // A sized frame already accounts for the first baseline at lowering.
+            margins.top_dxa = pt_to_dxa(inset_top_pt.max(0.0));
+            margins.bottom_dxa = pt_to_dxa(inset_bottom_pt.max(0.0));
         } else if matches!(role, TableCellRole::SemanticTable { .. })
             && is_last_row
             && inset_bottom_pt >= 2.5

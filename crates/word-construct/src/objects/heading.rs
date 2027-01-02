@@ -1,7 +1,7 @@
 //! Word Heading Construct (`Title` and `Heading1`..`Heading6`).
 //!
 //! Solves heading style ID, `w:before`, `w:after`, `w:line`, alignment, and optional
-//! bold numbering prefix run.
+//! numbering prefix runs.
 
 use std::collections::BTreeMap;
 
@@ -21,7 +21,7 @@ pub struct HeadingConstruct {
     /// Hanging indent (`dxa`) for left-aligned numbered headings so wrapped lines align under
     /// the heading title rather than under the numbering prefix (`left - hanging == 0` on line 1).
     pub hanging_dxa: i64,
-    pub prefix_run: Option<TextRunIr>,
+    pub prefix_runs: Vec<TextRunIr>,
 }
 
 impl HeadingConstruct {
@@ -49,6 +49,31 @@ impl HeadingConstruct {
     pub fn solve_with_metrics(
         level: usize,
         numbering: Option<&str>,
+        content: &[InlineNode],
+        align: HAlignIr,
+        explicit_hanging_indent_pt: f64,
+        collapse_before: bool,
+        compact_after: bool,
+        font_metrics: &BTreeMap<String, FontFaceMetricsIr>,
+    ) -> Self {
+        Self::solve_with_numbering(
+            level,
+            numbering,
+            &[],
+            content,
+            align,
+            explicit_hanging_indent_pt,
+            collapse_before,
+            compact_after,
+            font_metrics,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_numbering(
+        level: usize,
+        numbering: Option<&str>,
+        numbering_runs: &[TextRunIr],
         content: &[InlineNode],
         align: HAlignIr,
         explicit_hanging_indent_pt: f64,
@@ -95,8 +120,7 @@ impl HeadingConstruct {
             };
             (before_dxa, after_dxa, line_dxa)
         } else {
-            let line_dxa =
-                compute_line_spacing_dxa_with_metrics(content, None, font_metrics, None);
+            let line_dxa = compute_line_spacing_dxa_with_metrics(content, None, font_metrics, None);
             let before_dxa = if collapse_before {
                 0
             } else if level == 1 {
@@ -112,65 +136,54 @@ impl HeadingConstruct {
             (before_dxa, after_dxa, line_dxa)
         };
 
-        let prefix_run = numbering.map(|num_prefix| {
-            let sep = if num_prefix.ends_with('、')
-                || num_prefix.ends_with('．')
-                || num_prefix.ends_with('）')
-            {
-                ""
+        let mut prefix_runs = Vec::new();
+        if let Some(number) = numbering {
+            if numbering_runs.is_empty() {
+                // Older IR only records a string. Keep the body style as its fallback.
+                let body = content.iter().find_map(|inline| match inline {
+                    InlineNode::Text(run) => Some(run),
+                    _ => None,
+                });
+                prefix_runs.push(TextRunIr {
+                    text: number.to_owned(),
+                    font_family: body.and_then(|run| run.font_family.clone()),
+                    font_size_pt: Some(sz_pt),
+                    bold: body.is_none_or(|run| run.bold),
+                    color: body.and_then(|run| run.color.clone()),
+                    tracking_pt: body.and_then(|run| run.tracking_pt),
+                    ..Default::default()
+                });
             } else {
-                " "
-            };
-            let text = format!("{num_prefix}{sep}");
-            let font_family = content
-                .iter()
-                .find_map(|inl| {
-                    if let InlineNode::Text(r) = inl {
-                        r.font_family.clone()
-                    } else {
-                        None
-                    }
-                })
-                .or_else(|| Some("Libertinus Serif".to_string()));
-            let color = content.iter().find_map(|inl| {
-                if let InlineNode::Text(r) = inl {
-                    r.color.clone()
-                } else {
-                    None
-                }
-            });
-            TextRunIr {
-                text,
-                font_family,
-                font_size_pt: Some(sz_pt),
-                bold: true,
-                color,
-                ..Default::default()
+                prefix_runs.extend_from_slice(numbering_runs);
             }
-        });
+            if !number.ends_with(['、', '．', '）'])
+                && let Some(last) = prefix_runs.last_mut()
+                && !last.text.ends_with(char::is_whitespace)
+            {
+                last.text.push(' ');
+            }
+        }
 
-        let hanging_dxa = if explicit_hanging_indent_pt > 0.5
-            && matches!(align, HAlignIr::Left | HAlignIr::Justify)
-        {
-            pt_to_dxa(explicit_hanging_indent_pt).max(0)
+        let hanging_dxa = if !matches!(align, HAlignIr::Left | HAlignIr::Justify) {
+            0
+        } else if explicit_hanging_indent_pt > 0.5 {
+            pt_to_dxa(explicit_hanging_indent_pt)
         } else {
-            match (&prefix_run, align) {
-                (Some(pref), HAlignIr::Left | HAlignIr::Justify) => {
-                    let face = pref
-                        .font_family
-                        .as_deref()
-                        .and_then(|fam| font_metrics.get(fam));
-                    let adv_pt = estimate_text_advance_pt(
-                        &pref.text,
-                        pref.font_family.as_deref(),
+            let width_pt = prefix_runs
+                .iter()
+                .map(|run| {
+                    let family = run.font_family.as_deref();
+                    let face = family.and_then(|fam| font_metrics.get(fam));
+                    estimate_text_advance_pt(
+                        &run.text,
+                        family,
                         face,
-                        sz_pt,
-                        pref.bold,
-                    );
-                    pt_to_dxa(adv_pt).max(0)
-                }
-                _ => 0,
-            }
+                        run.font_size_pt.unwrap_or(sz_pt),
+                        run.bold,
+                    ) + run.tracking_pt.unwrap_or_default() * run.text.chars().count() as f64
+                })
+                .sum::<f64>();
+            pt_to_dxa(width_pt).max(0)
         };
 
         Self {
@@ -180,7 +193,7 @@ impl HeadingConstruct {
             line_dxa,
             align,
             hanging_dxa,
-            prefix_run,
+            prefix_runs,
         }
     }
 }

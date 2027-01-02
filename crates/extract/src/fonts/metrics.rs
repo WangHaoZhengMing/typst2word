@@ -1,85 +1,131 @@
 //! OpenType/TrueType binary font metric extraction (`head`, `hhea`, `OS/2`, `GSUB`, `post`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ir::FontFaceMetricsIr;
+use ir::{FontFaceMetricsIr, GlyphMetricsIr};
+use typst::text::{FontInstance, FontStyle, FontWeight};
 
 use crate::ExtractorContext;
 
+#[derive(Default)]
+struct FontUsage {
+    first_seen: usize,
+    chars: BTreeSet<char>,
+}
+
 impl<'a> ExtractorContext<'a> {
-    /// Scan all laid-out `FrameItem::Text` items across the compiled document and extract exact
-    /// OpenType/TrueType binary metrics (`head`, `hhea`, `OS/2`, `GSUB`, `post`) for every realized
-    /// font family. When multiple faces of a family appear (e.g. Bold + Regular), prefers the
-    /// Regular upright face so paragraph line-box metrics reflect body text.
+    /// Collect each realized font instance once, including its TTC face and
+    /// variation settings. Word addresses regular and bold by the same family.
     pub(crate) fn collect_document_font_metrics(&self) -> BTreeMap<String, FontFaceMetricsIr> {
-        let mut chosen_fonts: BTreeMap<String, (bool, String, typst::text::Font)> = BTreeMap::new();
+        let mut usage = HashMap::new();
         for page in self.compiled.document.pages() {
-            scan_frame_fonts(&page.frame, &mut chosen_fonts);
+            scan_frame_fonts(&page.frame, &mut usage);
         }
 
+        // Prefer regular upright for family metrics and shared characters,
+        // then keep document order for a stable choice among other variants.
+        let mut fonts: Vec<_> = usage.into_iter().collect();
+        fonts.sort_by_key(|(font, used)| {
+            let variant = font.info().variant;
+            let regular =
+                variant.weight == FontWeight::REGULAR && variant.style == FontStyle::Normal;
+            (!regular, used.first_seen)
+        });
         let mut out = BTreeMap::new();
-        for (family, (_, base_family, font)) in chosen_fonts {
-            if let Some(metrics) =
-                parse_font_face_metrics(&font, self.world.is_system_font_family(&base_family))
-            {
-                out.insert(family, metrics);
+        for (font, used) in fonts {
+            let base = &font.info().family;
+            let spec = super::resolve_word_font_face(font.font());
+            let installed = self.world.is_system_font_family(base)
+                || localized_alias(base).is_some_and(|name| self.world.is_system_font_family(name));
+            let mut metrics = parse_font_face_metrics(font.ttf(), installed);
+            for ch in used.chars {
+                if let Some(glyph) = glyph_metrics(font.ttf(), ch) {
+                    metrics.glyphs.insert(ch, glyph);
+                }
+            }
+            if spec.explicit_weight_face {
+                out.entry(base.clone()).or_insert_with(|| metrics.clone());
+            }
+            match out.entry(spec.family_name) {
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert(metrics);
+                }
+                std::collections::btree_map::Entry::Occupied(mut entry) => {
+                    // A glyph used only by e.g. italic text still belongs to
+                    // that face. Never combine different design-unit scales.
+                    let primary = entry.get_mut();
+                    if primary.upem == metrics.upem {
+                        for (ch, glyph) in metrics.glyphs {
+                            primary.glyphs.entry(ch).or_insert(glyph);
+                        }
+                    }
+                }
             }
         }
         out
     }
 }
 
-fn scan_frame_fonts(
-    frame: &typst::layout::Frame,
-    chosen: &mut BTreeMap<String, (bool, String, typst::text::Font)>,
-) {
+fn localized_alias(family: &str) -> Option<&'static str> {
+    match family.trim() {
+        "宋体" => Some("SimSun"),
+        name if name.eq_ignore_ascii_case("SimSun") => Some("宋体"),
+        _ => None,
+    }
+}
+
+fn scan_frame_fonts(frame: &typst::layout::Frame, usage: &mut HashMap<FontInstance, FontUsage>) {
     for (_, item) in frame.items() {
         match item {
             typst::layout::FrameItem::Text(text) => {
-                let info = text.font.info();
-                let base_family = info.family.clone();
-                let face_spec: super::WordFontFaceSpec =
-                    super::resolve_word_font_face(text.font.font());
-                let is_regular_upright = info.variant.weight == typst::text::FontWeight::REGULAR
-                    && info.variant.style == typst::text::FontStyle::Normal;
-                let mut record = |key: String| match chosen.get(&key) {
-                    None => {
-                        chosen.insert(
-                            key,
-                            (
-                                is_regular_upright,
-                                base_family.clone(),
-                                text.font.font().clone(),
-                            ),
-                        );
-                    }
-                    Some((already_regular, _, _)) if !*already_regular && is_regular_upright => {
-                        chosen.insert(
-                            key,
-                            (true, base_family.clone(), text.font.font().clone()),
-                        );
-                    }
-                    _ => {}
-                };
-                record(face_spec.family_name);
-                if face_spec.explicit_weight_face {
-                    record(base_family.clone());
-                }
+                let first_seen = usage.len();
+                let used = usage.entry(text.font.clone()).or_insert_with(|| FontUsage {
+                    first_seen,
+                    ..Default::default()
+                });
+                used.chars
+                    .extend(text.text.chars().filter(|&ch| needs_glyph(ch)));
             }
-            typst::layout::FrameItem::Group(grp) => {
-                scan_frame_fonts(&grp.frame, chosen);
-            }
+            typst::layout::FrameItem::Group(grp) => scan_frame_fonts(&grp.frame, usage),
             _ => {}
         }
     }
 }
 
-/// Parse OpenType/TrueType binary tables (`head`, `hhea`, `OS/2`, `GSUB`, `post`) from `font`.
+/// Only store printable ASCII, punctuation, spaces and common proportional
+/// symbols. Exclude ideographs and fullwidth letter/digit ranges up front.
+fn needs_glyph(ch: char) -> bool {
+    matches!(ch as u32,
+        0x20..=0x7e | 0xa0..=0xff | 0x2000..=0x200a | 0x2010..=0x2027
+        | 0x202f..=0x205f | 0x20a0..=0x22ff | 0x3000..=0x3003 | 0x3008..=0x301f
+        | 0x3030 | 0x30fb | 0xfe10..=0xfe19 | 0xfe30..=0xfe6b
+        | 0xff01..=0xff0f | 0xff1a..=0xff20 | 0xff3b..=0xff40 | 0xff5b..=0xff65
+    )
+}
+
+fn glyph_metrics(face: &ttf_parser::Face<'_>, ch: char) -> Option<GlyphMetricsIr> {
+    let id = face.glyph_index(ch)?;
+    let advance = face.glyph_hor_advance(id)?;
+    if matches!(ch as u32, 0x20a0..=0x22ff) && advance == face.units_per_em() {
+        return None;
+    }
+    let (x_min, x_max) = match face.glyph_bounding_box(id) {
+        Some(bbox) if bbox.x_min <= bbox.x_max => (bbox.x_min, bbox.x_max),
+        None if ch.is_whitespace() => (0, 0),
+        _ => return None,
+    };
+    Some(GlyphMetricsIr {
+        advance,
+        x_min,
+        x_max,
+    })
+}
+
+/// Reuse the open face Typst shaped, including its variation coordinates.
 fn parse_font_face_metrics(
-    font: &typst::text::Font,
+    face: &ttf_parser::Face<'_>,
     is_system_installed: bool,
-) -> Option<FontFaceMetricsIr> {
-    let face = ttf_parser::Face::parse(font.data().as_slice(), font.index()).ok()?;
+) -> FontFaceMetricsIr {
     let upem = face.units_per_em().max(1);
     let hhea_ascender = face.ascender();
     let hhea_descender = face.descender();
@@ -128,12 +174,14 @@ fn parse_font_face_metrics(
             .all(|c| face.glyph_index(c).is_some());
     }
 
-    let has_gsub_hani = face
-        .tables()
-        .gsub
-        .is_some_and(|g| g.scripts.find(ttf_parser::Tag::from_bytes(b"hani")).is_some());
+    let has_gsub_hani = face.tables().gsub.is_some_and(|g| {
+        g.scripts
+            .find(ttf_parser::Tag::from_bytes(b"hani"))
+            .is_some()
+    });
 
-    Some(FontFaceMetricsIr {
+    FontFaceMetricsIr {
+        glyphs: BTreeMap::new(),
         upem,
         hhea_ascender,
         hhea_descender,
@@ -147,5 +195,62 @@ fn parse_font_face_metrics(
         has_gsub_hani,
         is_monospaced: face.is_monospaced(),
         is_system_installed,
-    })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use compiler::{TypstWorld, compile_world};
+
+    #[test]
+    fn glyph_filter_preserves_punctuation_without_recording_ideographs() {
+        assert!(
+            "A0 !，、。．；：！？（）《》〈〉「」『』【】〔〕［］｛｝“”·…—"
+                .chars()
+                .all(needs_glyph)
+        );
+        assert!("中文汉字𠀀Ａ９\n\t".chars().all(|ch| !needs_glyph(ch)));
+        assert_eq!(localized_alias("SimSun"), Some("宋体"));
+        assert_eq!(localized_alias("宋体"), Some("SimSun"));
+        assert_eq!(localized_alias("Songti SC"), None);
+    }
+
+    #[test]
+    fn used_glyphs_come_from_the_realized_faces_in_design_units() {
+        let world = TypstWorld::from_str(
+            r#"#set text(font: "Libertinus Serif")
+            #text(weight: "bold")[AX]
+            #block[A. A]"#,
+            None,
+        );
+        let compiled = compile_world(&world).unwrap();
+        let metrics = ExtractorContext::new(&compiled, &world).collect_document_font_metrics();
+        let face = &metrics["Libertinus Serif"];
+        let mut usage = HashMap::new();
+        for page in compiled.document.pages() {
+            scan_frame_fonts(&page.frame, &mut usage);
+        }
+        for (font, used) in usage {
+            let ch = if used.chars.contains(&'X') { 'X' } else { 'A' };
+            let ttf = font.ttf();
+            let id = ttf.glyph_index(ch).unwrap();
+            let bbox = ttf.glyph_bounding_box(id).unwrap();
+            let glyph = face.glyphs[&ch];
+            assert_eq!(glyph.advance, ttf.glyph_hor_advance(id).unwrap());
+            assert_eq!((glyph.x_min, glyph.x_max), (bbox.x_min, bbox.x_max));
+            assert_eq!(glyph_metrics(ttf, '\u{10ffff}'), None);
+        }
+        assert!(face.glyphs.contains_key(&'.'));
+        assert!(face.glyphs[&' '].advance > 0);
+        assert!(!face.glyphs.contains_key(&'Z'));
+
+        let mut json = serde_json::to_value(face).unwrap();
+        let roundtrip: FontFaceMetricsIr = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(&roundtrip, face);
+        json.as_object_mut().unwrap().remove("glyphs");
+        let legacy: FontFaceMetricsIr = serde_json::from_value(json.clone()).unwrap();
+        assert!(legacy.glyphs.is_empty());
+        assert_eq!(serde_json::to_value(legacy).unwrap(), json);
+    }
 }

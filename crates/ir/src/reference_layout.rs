@@ -343,9 +343,30 @@ pub struct TableRepetitionIr {
     pub repeat_footer: bool,
 }
 
+/// A fixed-height text wrapper flattened to consecutive editable paragraphs.
+/// The closing child's flow span measures the enclosing block.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct FixedTextBlockIr {
+    pub first: crate::NodeId,
+    pub height_pt: f64,
+}
+
+/// Visible characters in reading order and their shaped origins relative to
+/// the first glyph. The text guards against applying stale geometry after edits.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LineOriginsIr {
+    /// First visible origin in the same coordinate space as the enclosing frame.
+    pub first_x_centipt: i32,
+    pub text: String,
+    /// Hundredths of a point, one entry per non-whitespace Unicode scalar.
+    pub x_centipt: Vec<i32>,
+}
+
 /// Complete reference layout entry for a semantic [`crate::NodeId`].
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct NodeReferenceLayout {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed_text_block: Option<FixedTextBlockIr>,
     /// 1-to-N laid-out fragments across pages/columns in Typst's reference layout.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fragments: Vec<LayoutFragmentIr>,
@@ -361,6 +382,14 @@ pub struct NodeReferenceLayout {
     /// Optional intra-paragraph baseline-to-baseline step measurements.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paragraph_lines: Option<ParagraphLineMetricsIr>,
+    /// Non-whitespace text characters per visual line, including scripts.
+    /// Equations and footnote markers consume width but no character here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_char_counts: Vec<usize>,
+    /// Parallel to `line_char_counts` when present. Unsupported clusters have
+    /// no geometry and still contribute to the line-break measurement.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub line_origins: Vec<Option<LineOriginsIr>>,
     /// Optional surrounding line clearances for an inline `#box` / `ShapeInline`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inline_box_context: Option<InlineBoxLineContextIr>,

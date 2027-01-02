@@ -57,9 +57,9 @@ pub use origin::{NodeId, NodeOrigin, SemanticRoleIr};
 pub use outline::OutlineEntryIr;
 pub use pdf::{BlockPdfSpanIr, EquationPdfMetricsIr, FlowMeasureIr, NextBlockMeasureIr};
 pub use reference_layout::{
-    AdjacentTextLineIr, BlockLayoutSpanIr, EquationLayoutMetricsIr, FlowReferenceIr,
+    AdjacentTextLineIr, BlockLayoutSpanIr, EquationLayoutMetricsIr, FixedTextBlockIr, FlowReferenceIr,
     InlineBoxLineContextIr, LayoutFragmentIr, NextBlockKindIr, NextBlockLayoutMeasureIr,
-    NodeReferenceLayout, ParagraphLineMetricsIr, TableRepetitionIr,
+    LineOriginsIr, NodeReferenceLayout, ParagraphLineMetricsIr, TableRepetitionIr,
 };
 pub use shape::{CurveSegmentIr, ShapeIr, ShapeKindIr};
 pub use style::{
@@ -68,7 +68,7 @@ pub use style::{
 };
 pub use table::{TableCellIr, TableColTrackIr, TableIr, TableKindIr, TableRowIr};
 pub use text::{
-    FontFaceMetricsIr, ScriptKindIr, TextRunIr, dominant_inline_font_size_pt, is_cjk_char,
+    FontFaceMetricsIr, GlyphMetricsIr, ScriptKindIr, TextRunIr, dominant_inline_font_size_pt, is_cjk_char,
 };
 pub use units::Pt;
 pub use unsupported::UnsupportedIr;
@@ -265,6 +265,9 @@ pub enum BlockNode {
         id: NodeId,
         level: usize,
         numbering: Option<String>,
+        /// Realized runs of the numbering alone, before the heading separator.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        numbering_runs: Vec<TextRunIr>,
         content: Vec<InlineNode>,
         bookmark: Option<String>,
         align: HAlignIr,

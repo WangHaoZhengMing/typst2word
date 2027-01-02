@@ -27,6 +27,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Core conversion, CLI, host and WASM API
         run: cargo test --workspace --exclude visual-test --locked --features typst2word/host --no-fail-fast
+      - name: Check DOCX inspection and Rust/Python style parity
+        run: python3 -B -m unittest discover -s .agents/skills/docx-ooxml-inspect/tests
+      - name: Verify PDF overlay color, registration and pagination
+        run: |
+          cargo overlay --help
+          python3 -B -m unittest discover -s .agents/skills/compare-diff-and-fix/tests
+      - name: Check detection of Word layout regressions without launching Word
+        run: python3 -B -m unittest discover -s scripts/tests
       - name: Host without standalone resources
         run: cargo check --locked -p typst2word --lib --no-default-features --features host
       - name: Verify the entire fixture catalog without launching Word

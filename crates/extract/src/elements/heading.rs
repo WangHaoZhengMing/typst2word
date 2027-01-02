@@ -15,7 +15,7 @@ use crate::ExtractorContext;
 use crate::frame_tree::TreeNode;
 use ir::{
     BlockNode, BordersIr, ContainerStyleIr, DashPatternIr, HAlignIr, InlineNode, SemanticRoleIr,
-    SidesPtIr, StrokeIr,
+    SidesPtIr, StrokeIr, TextRunIr,
 };
 
 impl<'a> ExtractorContext<'a> {
@@ -84,7 +84,7 @@ impl<'a> ExtractorContext<'a> {
             inferred
         };
         let bookmark = self.anchors.bookmarks.get(&loc).cloned();
-        let (numbering, content) =
+        let (numbering, numbering_runs, content) =
             self.extract_heading_numbering_and_body(heading, Some(loc), &content_nodes);
         if Self::has_leading_pagebreak(children)
             && !blocks.is_empty()
@@ -104,7 +104,7 @@ impl<'a> ExtractorContext<'a> {
             children,
         );
         let heading_font_pt = ir::dominant_inline_font_size_pt(&content, 14.0).max(6.0);
-        if let Some(mut pl) = self.collect_paragraph_line_metrics(&content_nodes, heading_font_pt) {
+        if let Some(mut pl) = self.collect_paragraph_line_metrics(id, &content_nodes, heading_font_pt) {
             if pl.uniform_baseline_step_pt.is_none() {
                 let chain = self.scoped_style_chain(Some(loc));
                 let lead_pt = Self::resolve_length_pt(
@@ -125,6 +125,7 @@ impl<'a> ExtractorContext<'a> {
             id,
             level,
             numbering,
+            numbering_runs,
             content,
             bookmark,
             align,
@@ -352,11 +353,13 @@ impl<'a> ExtractorContext<'a> {
         heading: &Packed<HeadingElem>,
         loc_opt: Option<Location>,
         children: &[TreeNode],
-    ) -> (Option<String>, Vec<InlineNode>) {
-        let mut all_inlines = self.extract_inlines_flat_with_bold(children, true);
+    ) -> (Option<String>, Vec<TextRunIr>, Vec<InlineNode>) {
+        // The shaped text already reflects the default heading weight, show
+        // rules and any explicit per-run weight overrides.
+        let mut all_inlines = self.extract_inlines_flat_with_bold(children, false);
         let chain = self.scoped_style_chain(loc_opt);
         if heading.numbering.get_ref(chain).is_none() {
-            return (None, all_inlines);
+            return (None, Vec::new(), all_inlines);
         }
 
         // Propagate resolved non-black `TextElem::fill` onto uncolored runs while keeping the
@@ -389,7 +392,7 @@ impl<'a> ExtractorContext<'a> {
         if let Some(ref synth_eco) = heading.numbers {
             let synth_num = synth_eco.trim();
             if !synth_num.is_empty() {
-                if let Some(stripped) =
+                if let Some((prefix_runs, stripped)) =
                     Self::strip_leading_prefix_from_inlines(&all_inlines, synth_num)
                 {
                     let body_color = stripped.iter().find_map(|inl| match inl {
@@ -398,7 +401,7 @@ impl<'a> ExtractorContext<'a> {
                     });
                     if !stripped.is_empty() && (prefix_color.is_none() || prefix_color == body_color)
                     {
-                        return (Some(synth_num.to_string()), stripped);
+                        return (Some(synth_num.to_string()), prefix_runs, stripped);
                     }
                 }
             }
@@ -419,19 +422,24 @@ impl<'a> ExtractorContext<'a> {
                     && !body_inlines.is_empty()
                     && (prefix_color.is_none() || prefix_color == body_color)
                 {
-                    return (Some(prefix_str), body_inlines);
+                    let runs = all_inlines[..idx].iter().filter_map(|node| match node {
+                        InlineNode::Text(run) => Some(run.clone()),
+                        _ => None,
+                    }).collect();
+                    return (Some(prefix_str), runs, body_inlines);
                 }
             }
         }
 
-        (None, all_inlines)
+        (None, Vec::new(), all_inlines)
     }
 
     pub(crate) fn strip_leading_prefix_from_inlines(
         inlines: &[InlineNode],
         prefix: &str,
-    ) -> Option<Vec<InlineNode>> {
+    ) -> Option<(Vec<TextRunIr>, Vec<InlineNode>)> {
         let mut rem_prefix = prefix;
+        let mut prefix_runs = Vec::new();
         let mut out = Vec::new();
         let mut prefix_done = false;
 
@@ -462,6 +470,7 @@ impl<'a> ExtractorContext<'a> {
                 InlineNode::Text(r) => {
                     let t = r.text.as_str();
                     if let Some(rest_run) = t.strip_prefix(rem_prefix) {
+                        prefix_runs.push(TextRunIr { text: rem_prefix.to_owned(), ..r.clone() });
                         rem_prefix = "";
                         prefix_done = true;
                         let trimmed_rest = rest_run.trim_start();
@@ -471,6 +480,7 @@ impl<'a> ExtractorContext<'a> {
                             out.push(InlineNode::Text(nr));
                         }
                     } else if let Some(rest_pref) = rem_prefix.strip_prefix(t) {
+                        prefix_runs.push(r.clone());
                         rem_prefix = rest_pref;
                         if rem_prefix.is_empty() {
                             prefix_done = true;
@@ -486,7 +496,7 @@ impl<'a> ExtractorContext<'a> {
             }
         }
 
-        if prefix_done { Some(out) } else { None }
+        prefix_done.then_some((prefix_runs, out))
     }
 
     fn has_leading_pagebreak(nodes: &[TreeNode]) -> bool {

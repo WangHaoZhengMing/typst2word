@@ -6,7 +6,7 @@
 
 use crate::{EnumMarkerWidthKind, FollowingBlockKind, ListItemLayoutInput, WordListItemLayout};
 
-use ir::{BlockNode, EnumItemIr, ListItemIr, TableIr, TableKindIr};
+use ir::{BlockNode, EnumItemIr, ListItemIr, TableIr, TableKindIr, TextRunIr};
 use crate::units::pt_to_dxa;
 
 /// Type-safe representation of a list/enum item's marker style in Word.
@@ -37,6 +37,8 @@ pub struct ListItemConstruct<'a> {
     pub num_id: usize,
     pub ilvl: usize,
     pub marker: ListMarkerConstruct<'a>,
+    pub marker_runs: &'a [TextRunIr],
+    pub marker_offset_pt: f64,
     pub marker_width: EnumMarkerWidthKind,
     pub tight: bool,
     pub item_gap_dxa: i64,
@@ -74,7 +76,7 @@ impl<'a> ListItemConstruct<'a> {
             Some(BlockNode::CodeBlock { .. }) => FollowingBlockKind::CodeBlock,
             Some(_) => FollowingBlockKind::Other,
         };
-        WordListItemLayout::solve(ListItemLayoutInput {
+        let mut layout = WordListItemLayout::solve(ListItemLayoutInput {
             ilvl: self.ilvl,
             tight: self.tight,
             indent_pt: self.indent_pt,
@@ -87,7 +89,11 @@ impl<'a> ListItemConstruct<'a> {
             first_para_space_after_pt,
             first_para_line_spacing_pt,
             following_block,
-        })
+        });
+        if matches!(self.marker, ListMarkerConstruct::CustomPrefix(_)) {
+            layout.hanging_dxa = (layout.hanging_dxa - pt_to_dxa(self.marker_offset_pt)).max(0);
+        }
+        layout
     }
 
     /// Solve extra bottom inset (`pt`) for a child `TableIr` at `idx` inside this item so that
@@ -184,6 +190,8 @@ pub fn solve_list_sequence_construct<'a>(
                         num_id: 1,
                         ilvl,
                         marker,
+                        marker_runs: &item.marker_runs,
+                        marker_offset_pt: 0.0,
                         marker_width: EnumMarkerWidthKind::Standard,
                         tight,
                         item_gap_dxa,
@@ -249,6 +257,8 @@ pub fn solve_list_sequence_construct<'a>(
                         num_id,
                         ilvl,
                         marker,
+                        marker_runs: &item.marker_runs,
+                        marker_offset_pt: item.marker_offset_pt,
                         marker_width,
                         tight,
                         item_gap_dxa,

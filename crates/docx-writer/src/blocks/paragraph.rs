@@ -2,12 +2,11 @@
 
 use std::fmt::Write as _;
 
-use word_construct::paragraph::{
-    ParagraphConstruct, ParagraphIndentationConstruct, ParagraphInlineConstruct,
-};
-use crate::inlines::text::render_text_run_xml_with_spacing_trimmed;
 use crate::writer::DocxWriter;
 use word_construct::model::{InlineNode, NodeId, ParagraphStyleIr};
+use word_construct::paragraph::{
+    InlineLayout, ParagraphConstruct, ParagraphIndentationConstruct, ParagraphInlineConstruct, ParagraphInlines,
+};
 
 impl<'a> DocxWriter<'a> {
     /// `BlockNode::Paragraph` -> `<w:p>` with spacing / indentation.
@@ -31,13 +30,19 @@ impl<'a> DocxWriter<'a> {
         keep_with_next: bool,
         out: &mut String,
     ) {
-        let avail_w_dxa = self
-            .active_cell_width_pt
-            .map(word_construct::units::pt_to_dxa)
-            .unwrap_or_else(|| self.content_width_dxa());
+        let avail_w_dxa = self.paragraph_width_dxa();
         let line_dxa = self
             .doc
             .resolve_paragraph_line_dxa(id, content, style.line_spacing_pt);
+        let plan = self.plan_paragraph_inlines(id, content, style, avail_w_dxa);
+        let mut adjusted;
+        let style = if let Some(plan) = &plan && plan.extra_right_dxa != 0 {
+            adjusted = style.clone();
+            adjusted.right_indent_pt += plan.extra_right_dxa as f64 / 20.0;
+            &adjusted
+        } else {
+            style
+        };
         let construct = ParagraphConstruct::solve_with_line_dxa(
             content,
             style,
@@ -66,6 +71,7 @@ impl<'a> DocxWriter<'a> {
                 r#"<w:tabs><w:tab w:val="right"{leader_attr} w:pos="{tab_pos}"/></w:tabs>"#
             );
         }
+        Self::render_auto_spacing(plan.as_ref(), out);
         if construct.rtl {
             out.push_str("<w:bidi/>");
         }
@@ -118,37 +124,7 @@ impl<'a> DocxWriter<'a> {
         let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
         let prev_right_tab = self.in_right_tab_paragraph;
         self.in_right_tab_paragraph = construct.convert_wide_hspace_to_tab;
-        if let Some(solved_inlines) =
-            ParagraphConstruct::solve_inlines(content, style, avail_w_dxa)
-        {
-            for (i, item) in solved_inlines.iter().enumerate() {
-                let next_continues_tracking = match solved_inlines.get(i + 1) {
-                    Some(ParagraphInlineConstruct::AdjustedText { run: next, .. })
-                    | Some(ParagraphInlineConstruct::Passthrough(InlineNode::Text(next))) => {
-                        next.tracking_pt.is_some_and(|t| t > 0.05)
-                            && !next.text.starts_with(char::is_whitespace)
-                    }
-                    _ => false,
-                };
-                match item {
-                    ParagraphInlineConstruct::Passthrough(InlineNode::Text(run)) => {
-                        self.render_text_run_trimmed(run, !next_continues_tracking, out);
-                    }
-                    ParagraphInlineConstruct::Passthrough(inl) => self.render_inline(inl, out),
-                    ParagraphInlineConstruct::AdjustedText {
-                        run,
-                        char_spacing_dxa,
-                    } => render_text_run_xml_with_spacing_trimmed(
-                        run,
-                        *char_spacing_dxa,
-                        !next_continues_tracking,
-                        out,
-                    ),
-                }
-            }
-        } else {
-            self.render_inlines(content, out);
-        }
+        self.render_paragraph_inlines(content, plan, out);
         self.in_right_tab_paragraph = prev_right_tab;
         if construct.needs_zwsp_for_inline_eq {
             // Prevent Microsoft Word from promoting a `<w:p>` containing only `<m:oMath>`
@@ -166,5 +142,58 @@ impl<'a> DocxWriter<'a> {
             Self::emit_bookmark_end(id, out);
         }
         out.push_str("</w:p>");
+    }
+
+    pub(super) fn paragraph_width_dxa(&self) -> i64 {
+        self.active_cell_width_pt
+            .map(word_construct::units::pt_to_dxa)
+            .unwrap_or_else(|| self.content_width_dxa())
+    }
+
+    /// Share the source line mapping and tracking rules across ordinary
+    /// paragraphs and list bodies. A generated label is never a source token.
+    pub(super) fn plan_paragraph_inlines<'b>(
+        &self,
+        id: NodeId,
+        content: &'b [InlineNode],
+        style: &ParagraphStyleIr,
+        avail_w_dxa: i64,
+    ) -> Option<ParagraphInlines<'b>> {
+        let node = self.doc.node(id);
+        let layout = InlineLayout {
+            counts: node.map_or(&[], |n| &n.line_char_counts),
+            origins: node.map_or(&[], |n| &n.line_origins),
+            fonts: Some(word_construct::FontMetricsResolver::new(&self.doc.font_metrics)),
+            auto_space: self.doc.cjk_latin_spacing,
+        };
+        ParagraphConstruct::solve_inlines_with_layout(content, style, avail_w_dxa, layout)
+    }
+
+    pub(super) fn render_auto_spacing(plan: Option<&ParagraphInlines<'_>>, out: &mut String) {
+        if plan.is_some_and(|p| p.disable_auto_space) {
+            out.push_str(r#"<w:autoSpaceDE w:val="0"/><w:autoSpaceDN w:val="0"/>"#);
+        }
+    }
+
+    pub(super) fn render_paragraph_inlines(
+        &mut self,
+        content: &[InlineNode],
+        plan: Option<ParagraphInlines<'_>>,
+        out: &mut String,
+    ) {
+        if let Some(plan) = plan {
+            for item in &plan.items {
+                match item {
+                    ParagraphInlineConstruct::Passthrough(inl) => self.render_inline(inl, out),
+                    ParagraphInlineConstruct::Text {
+                        run,
+                        char_spacing_dxa,
+                        trim_tracking,
+                    } => self.render_spaced_run(run, *char_spacing_dxa, *trim_tracking, out),
+                }
+            }
+        } else {
+            self.render_inlines(content, out);
+        }
     }
 }

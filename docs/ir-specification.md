@@ -119,7 +119,10 @@ Each section carries `width_pt`, `height_pt`, per-side margins (`margin_top_pt`,
   - `fragments: Vec<LayoutFragmentIr>` (`page_idx`, `x_pt`, `top_y_pt`, `width_pt`, `height_pt`)
   - `span: BlockLayoutSpanIr` (`Unmeasured`, `SinglePage`, or `MultiPage`)
   - `flow: Option<FlowReferenceIr>` (measured sibling gaps and trailing transitions)
-  - `paragraph_lines: Option<ParagraphLineMetricsIr>` (visual line count, baseline coordinates, line widths)
+  - `paragraph_lines: Option<ParagraphLineMetricsIr>` (visual line count, baseline coordinates and uniform baseline step)
+  - `line_origins` is an optional parallel array of CJK line measurements. Each entry carries the visible text, the first glyph’s x coordinate in the enclosing frame and a relative x coordinate for each visible character. Coordinates use hundredths of a point. A null entry means the line cannot be mapped reliably. Ligatures and reordered clusters still contribute to the line length.
+  - `line_char_counts: Vec<usize>` records non-whitespace text per line. Subscripts and superscripts count on their nearest text baseline. Equations and footnote references contribute width separately.
+  - `fixed_text_block` records the endpoints of a measured fixed-height text group.
   - `equation: Option<EquationLayoutMetricsIr>` (rendered Typst equation height & width for 2-DoF OMML box calibration)
 
 ---

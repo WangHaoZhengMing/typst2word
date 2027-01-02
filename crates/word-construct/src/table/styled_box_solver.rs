@@ -1,10 +1,159 @@
 //! Dedicated solver and lowering pass for `TableKindIr::StyledContainer` (1x1 decorative boxes,
 //! promoted partial-border inline `#box(...)` containers, and split showybox headers/bodies).
 
+use std::collections::BTreeMap;
+
 use ir::{
-    BlockNode, ContainerIr, ContainerStyleIr, DocumentIr, InlineNode, NodeId, TableCellIr,
-    TableColTrackIr, TableIr, TableKindIr, TableRowIr, VAlignIr,
+    BlockLayoutSpanIr, BlockNode, ContainerIr, ContainerStyleIr, DocumentIr, InlineNode,
+    NextBlockKindIr, NodeId, TableCellIr, TableColTrackIr, TableIr, TableKindIr, TableRowIr,
+    VAlignIr,
 };
+
+use crate::document::SolvedNodeLayout;
+use crate::units::pt_to_dxa;
+
+/// Resolve pagination before lowering loses the frame's explicit breakability.
+pub(crate) fn solve_frame_flow(
+    frame: &mut ContainerIr,
+    ir: &DocumentIr,
+    solved: &mut BTreeMap<NodeId, SolvedNodeLayout>,
+) {
+    if !frame.breakable || !frame.style.borders.has_any() || frame.body.len() < 2 {
+        return;
+    }
+    let Some(BlockNode::Heading { id, box_style, .. }) = frame.body.first() else {
+        return;
+    };
+    let span = ir.layout(frame.id).map(|l| l.span);
+    let ruled = box_style
+        .as_ref()
+        .is_some_and(|s| s.borders.bottom.is_some());
+    if id.is_unset() || (!ruled && !matches!(span, Some(BlockLayoutSpanIr::MultiPage { .. }))) {
+        return;
+    }
+
+    // Word can push the entire row to a fresh page when its first paragraph
+    // inherits keepNext from HeadingN, even if the row allows splitting.
+    let heading = solved.entry(*id).or_default();
+    heading.flow_frame_heading = true;
+    if let (Some((page, top)), Some((p, y))) = (
+        span.and_then(|s| s.start_page_and_top_y()),
+        ir.layout(*id).and_then(|l| l.span.start_page_and_top_y()),
+    ) && p == page
+        && y >= top
+    {
+        heading.before_dxa = Some(pt_to_dxa((y - top - frame.style.inset.top).max(0.0)));
+    }
+
+    // The source measures paragraph insets from the frame edge. A Word
+    // cell starts inside the stroke even when its padding is zero.
+    let edge = |stroke: &Option<ir::StrokeIr>, inset: f64| {
+        (stroke.as_ref().map_or(0.0, |s| s.thickness_pt) - inset).max(0.0)
+    };
+    let left = edge(&frame.style.borders.left, frame.style.inset.left);
+    let right = edge(&frame.style.borders.right, frame.style.inset.right);
+    for block in &mut frame.body {
+        match block {
+            BlockNode::Paragraph { id, style, .. } if style.justify => {
+                // Opening punctuation can extend into the first-line indent.
+                // Preserve the measured overhang without moving the whole paragraph.
+                if let Some(layout) = ir.layout(*id)
+                    && let [Some(first), Some(second), ..] = layout.line_origins.as_slice()
+                    && first.text.starts_with(crate::linebreak::is_cjk_left_half_space_punct)
+                    && style.first_line_indent_pt > 0.0
+                {
+                    let indent = (f64::from(first.first_x_centipt) - f64::from(second.first_x_centipt)) / 100.0;
+                    let overhang = style.first_line_indent_pt - indent;
+                    let em = style.resolved_font_size_pt.unwrap_or(11.0);
+                    if indent >= 0.0 && overhang > 0.0 && overhang <= em * 0.55 {
+                        style.first_line_indent_pt = indent;
+                    }
+                }
+                style.left_indent_pt -= left.min(style.left_indent_pt.max(0.0));
+                style.right_indent_pt -= right.min(style.right_indent_pt.max(0.0));
+            }
+            BlockNode::Heading { id, left_indent_pt, align: ir::HAlignIr::Left, .. } => {
+                if let Some(layout) = ir.layout(*id)
+                    && let Some(Some(line)) = layout.line_origins.first()
+                    && let Some(parent) = ir.layout(frame.id).and_then(|l| l.fragments.first())
+                {
+                    let inset = f64::from(line.first_x_centipt) / 100.0 - parent.x_pt;
+                    if inset > 0.0 && inset <= 36.0 {
+                        *left_indent_pt = (inset - left).max(0.0);
+                    }
+                }
+            }
+            BlockNode::Enum { indent_pt, .. } | BlockNode::List { indent_pt, .. } => {
+                *indent_pt -= left.min(indent_pt.max(0.0));
+            }
+            _ => {}
+        }
+    }
+    solve_frame_text(&mut frame.body, ir);
+    if frame.style.inset.bottom == 0.0
+        && matches!(span, Some(BlockLayoutSpanIr::MultiPage { .. }))
+        && let Some(bottom) = crate::pipeline::flow_spacing::split_frame_bottom_inset(frame, ir, solved)
+    {
+        frame.style.inset.bottom = bottom;
+    }
+}
+
+fn solve_frame_text(blocks: &mut [BlockNode], ir: &DocumentIr) {
+    for block in blocks {
+        let BlockNode::Paragraph { id, style, .. } = block else {
+            match block {
+                BlockNode::Enum { items, .. } => {
+                    for item in items {
+                        solve_frame_text(&mut item.blocks, ir);
+                    }
+                }
+                BlockNode::List { items, .. } => {
+                    for item in items {
+                        solve_frame_text(&mut item.blocks, ir);
+                    }
+                }
+                _ => {}
+            }
+            continue;
+        };
+        let Some(layout) = ir.layout(*id) else {
+            continue;
+        };
+        // A physical page group may have inferred keepLines for a paragraph
+        // that Typst actually split. Preserve indivisible blocks such as signatures.
+        let split = matches!(layout.span, BlockLayoutSpanIr::MultiPage { .. });
+        if split {
+            style.breakable = true;
+        }
+        // Relative line spacing accumulates font-dependent drift in a full-page
+        // frame. Only use a measured, uniform grid with room for the glyphs.
+        if style.explicit_top_edge_pt.is_some()
+            && let Some(lines) = layout.paragraph_lines
+            && !lines.has_tall_inline_object
+            && let (Some(step), Some(size)) =
+                (lines.uniform_baseline_step_pt, style.resolved_font_size_pt)
+            && step >= size * 1.2
+        {
+            style.exact_line_height_pt = Some(step);
+            // The page fragment's bottom inset and group-tail spacing do not
+            // belong between the resumed paragraph and its next sibling.
+            if split
+                && let Some(flow) = &layout.flow
+                && flow.in_multi_block_group_tail
+                && let Some(next) = flow.next
+                && next.kind == NextBlockKindIr::Paragraph
+                && let (Some((page, bottom)), Some((p, top))) = (
+                    layout.span.end_page_and_bottom_y(),
+                    next.span.start_page_and_top_y(),
+                )
+                && page == p
+                && top >= bottom
+            {
+                style.space_after_pt = (top - bottom - (step - size)).max(0.0);
+            }
+        }
+    }
+}
 
 pub(super) fn solve_styled_container(tbl: &mut TableIr, ir: &DocumentIr) {
     let framed = tbl.rows.iter().flat_map(|r| &r.cells).any(|cell| {
@@ -201,6 +350,8 @@ pub(crate) fn promote_standalone_partial_border_inline_boxes(
             id: sh.id,
             width_pt: Some(sh.width_pt),
             height_pt: None,
+            explicit_height_pt: None,
+            trailing_space_fr: None,
             align: style.align,
             left_indent_pt: style.left_indent_pt,
             style: ContainerStyleIr {
@@ -320,12 +471,30 @@ fn deduplicate_styled_container_cell_indents(cell: &mut TableCellIr) {
 
 /// Lower semantic [`BlockNode::Container`] nodes into single-column [`TableKindIr::StyledContainer`] tables.
 pub fn lower_containers_in_blocks(blocks: &mut [BlockNode], fallback_width_pt: f64) {
-    for block in blocks.iter_mut() {
+    lower_containers_with_layout(blocks, fallback_width_pt, None, &mut BTreeMap::new());
+}
+
+pub(crate) fn lower_containers_with_layout(
+    blocks: &mut [BlockNode],
+    fallback_width_pt: f64,
+    ir: Option<&DocumentIr>,
+    solved: &mut BTreeMap<NodeId, SolvedNodeLayout>,
+) {
+    let len = blocks.len();
+    for (i, block) in blocks.iter_mut().enumerate() {
         if let BlockNode::Container(_) = block {
-            let BlockNode::Container(c) = std::mem::replace(block, BlockNode::PageBreak) else {
+            let BlockNode::Container(mut c) = std::mem::replace(block, BlockNode::PageBreak) else {
                 unreachable!()
             };
-            *block = BlockNode::Table(lower_container_to_table(c, fallback_width_pt));
+            let height = super::frame_height::FrameHeight::resolve(&c, ir, i + 1 == len);
+            if let Some(ir) = ir {
+                solve_frame_flow(&mut c, ir, solved);
+            }
+            let mut table = lower_container_to_table(c, fallback_width_pt);
+            if let Some(height) = height {
+                height.apply(&mut table, ir, solved);
+            }
+            *block = BlockNode::Table(table);
         }
     }
 }

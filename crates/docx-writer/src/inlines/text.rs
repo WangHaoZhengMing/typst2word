@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 
-use word_construct::text_run::{RunFontSizeConstruct, TextRunConstruct};
 use crate::writer::DocxWriter;
-use word_construct::model::{DashPatternIr, ScriptKindIr, TextRunIr};
 use crate::xml::escape_xml;
+use word_construct::model::{DashPatternIr, ScriptKindIr, TextRunIr};
+use word_construct::text_run::{RunFontSizeConstruct, TextRunConstruct};
 
 pub(crate) fn render_text_run_xml(run: &TextRunIr, out: &mut String) {
-    render_text_run_xml_with_spacing(run, None, out);
+    write_run(run, None, false, out);
 }
 
 pub(crate) fn render_text_run_rpr_xml(
@@ -117,79 +117,46 @@ pub(crate) fn render_text_run_rpr_xml_in_style(
     out.push_str("</w:rPr>");
 }
 
-pub(crate) fn render_text_run_xml_with_spacing(
-    run: &TextRunIr,
-    extra_char_spacing_dxa: Option<i32>,
-    out: &mut String,
-) {
-    render_text_run_xml_with_spacing_trimmed(run, extra_char_spacing_dxa, false, out);
-}
-
-pub(crate) fn render_text_run_xml_with_spacing_trimmed(
-    run: &TextRunIr,
-    extra_char_spacing_dxa: Option<i32>,
-    trim_trailing_tracking: bool,
-    out: &mut String,
-) {
+fn write_run(run: &TextRunIr, spacing: Option<i32>, bold_style: bool, out: &mut String) {
     if run.text.is_empty() {
         return;
     }
-    if trim_trailing_tracking
-        && extra_char_spacing_dxa.is_none()
-        && run.tracking_pt.is_some_and(|t| t > 0.05)
-        && let Some((last_idx, _)) = run.text.char_indices().next_back()
-    {
-        if last_idx > 0 {
-            let mut head = run.clone();
-            head.text.truncate(last_idx);
-            render_text_run_xml_with_spacing_trimmed(&head, None, false, out);
-        }
-        let mut tail = run.clone();
-        tail.text = run.text[last_idx..].to_string();
-        tail.tracking_pt = None;
-        render_text_run_xml_with_spacing_trimmed(&tail, None, false, out);
-        return;
-    }
     out.push_str("<w:r>");
-    render_text_run_rpr_xml(run, extra_char_spacing_dxa, out);
+    render_text_run_rpr_xml_in_style(run, spacing, bold_style, out);
     out.push_str("<w:t xml:space=\"preserve\">");
     out.push_str(&escape_xml(&run.text));
     out.push_str("</w:t></w:r>");
 }
 
-impl<'a> DocxWriter<'a> {
+impl DocxWriter<'_> {
     pub(crate) fn render_text_run(&self, run: &TextRunIr, out: &mut String) {
         self.render_text_run_trimmed(run, false, out);
     }
 
-    pub(crate) fn render_text_run_trimmed(
+    pub(crate) fn render_text_run_trimmed(&self, run: &TextRunIr, trim: bool, out: &mut String) {
+        self.render_spaced_run(run, None, trim, out);
+    }
+
+    pub(crate) fn render_spaced_run(
         &self,
         run: &TextRunIr,
-        trim_trailing_tracking: bool,
+        spacing: Option<i32>,
+        trim: bool,
         out: &mut String,
     ) {
-        if run.text.is_empty() {
-            return;
-        }
-        if trim_trailing_tracking
+        if trim
             && run.tracking_pt.is_some_and(|t| t > 0.05)
-            && let Some((last_idx, _)) = run.text.char_indices().next_back()
+            && let Some((end, _)) = run.text.char_indices().next_back()
         {
-            if last_idx > 0 {
-                let mut head = run.clone();
-                head.text.truncate(last_idx);
-                self.render_text_run_trimmed(&head, false, out);
-            }
-            let mut tail = run.clone();
-            tail.text = run.text[last_idx..].to_string();
-            tail.tracking_pt = None;
-            self.render_text_run_trimmed(&tail, false, out);
-            return;
+            let mut piece = run.clone();
+            piece.text.truncate(end);
+            write_run(&piece, spacing, self.in_bold_style, out);
+            // Trim the source tracking only. Preserve any explicit correction.
+            piece.text = run.text[end..].to_owned();
+            piece.tracking_pt = None;
+            write_run(&piece, spacing, self.in_bold_style, out);
+        } else {
+            write_run(run, spacing, self.in_bold_style, out);
         }
-        out.push_str("<w:r>");
-        render_text_run_rpr_xml_in_style(run, None, self.in_bold_style, out);
-        out.push_str("<w:t xml:space=\"preserve\">");
-        out.push_str(&escape_xml(&run.text));
-        out.push_str("</w:t></w:r>");
     }
 }

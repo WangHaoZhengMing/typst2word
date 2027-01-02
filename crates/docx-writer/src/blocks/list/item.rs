@@ -6,8 +6,8 @@ use word_construct::list::{ListItemConstruct, ListMarkerConstruct};
 use word_construct::paragraph::{is_only_inline_equation, paragraph_mark_rpr_sz_half_pt};
 use word_construct::table::solve_list_item_child_table;
 use crate::writer::DocxWriter;
-use word_construct::model::{BlockNode, InlineNode, NodeId, ParagraphStyleIr, TableIr};
-use crate::xml::escape_xml;
+use word_construct::model::{BlockNode, InlineNode, NodeId, ParagraphStyleIr, TableIr, TextRunIr};
+use word_construct::units::pt_to_dxa;
 
 impl<'a> DocxWriter<'a> {
     pub(super) fn render_list_or_enum_item_blocks(
@@ -25,6 +25,13 @@ impl<'a> DocxWriter<'a> {
         let indent_left = item_layout.indent_left_dxa;
 
         if blocks.is_empty() {
+            if matches!(ctx.marker, ListMarkerConstruct::CustomPrefix(_)) {
+                self.render_list_item_first_paragraph(
+                    NodeId::UNSET, &[], &ParagraphStyleIr::default(), None, ctx, indent_left,
+                    hanging_dxa, after_dxa, out,
+                );
+                return;
+            }
             let _ = write!(
                 out,
                 r#"<w:p><w:pPr><w:numPr><w:ilvl w:val="{}"/><w:numId w:val="{}"/></w:numPr><w:spacing w:before="{}" w:after="{after_dxa}" w:line="230" w:lineRule="auto"/><w:ind w:left="{indent_left}" w:hanging="{hanging_dxa}"/></w:pPr></w:p>"#,
@@ -274,13 +281,48 @@ impl<'a> DocxWriter<'a> {
                 self.doc
                     .resolve_paragraph_line_dxa(id, content, style.line_spacing_pt)
             });
-        let right_tab = word_construct::paragraph::solve_right_tab_stop(
-            content,
-            style,
-            self.content_width_dxa(),
-        );
+        let avail_w_dxa = self.paragraph_width_dxa();
+        let right_tab =
+            word_construct::paragraph::solve_right_tab_stop(content, style, avail_w_dxa);
         let has_wide_space = right_tab.is_some_and(|(_, _, convert_hspace)| convert_hspace);
-        let tabs_xml = if let Some((tab_pos, leader, _)) = right_tab {
+        let (line_dxa, rule) = match style.exact_line_height_pt {
+            Some(height) => (pt_to_dxa(height).max(1), "exact"),
+            None => (line_dxa, "auto"),
+        };
+        let before_dxa = self.doc.solved_before_dxa(id).unwrap_or(ctx.before_dxa);
+        let plan = if matches!(ctx.marker, ListMarkerConstruct::CustomPrefix(_)) {
+            // Text starts at the tab on line one and w:left on every other
+            // line. Both already include the marker column and outer inset.
+            let body_style = ParagraphStyleIr {
+                left_indent_pt: indent_left as f64 / 20.0,
+                first_line_indent_pt: 0.0,
+                hanging_indent_pt: 0.0,
+                ..style.clone()
+            };
+            self.plan_paragraph_inlines(id, content, &body_style, avail_w_dxa)
+        } else {
+            None
+        };
+        let right_dxa = pt_to_dxa(style.right_indent_pt) + plan.as_ref().map_or(0, |p| p.extra_right_dxa);
+        out.push_str("<w:p><w:pPr>");
+        if style.sticky {
+            out.push_str("<w:keepNext/>");
+        }
+        if !style.breakable {
+            out.push_str("<w:keepLines/>");
+        }
+        let tab_kind = match ctx.marker {
+            ListMarkerConstruct::NumberedLevel(level) => {
+                let _ = write!(out,
+                    r#"<w:numPr><w:ilvl w:val="{level}"/><w:numId w:val="{}"/></w:numPr>"#,
+                    ctx.num_id);
+                "num"
+            }
+            // Literal labels need an ordinary left tab, not a numbering stop.
+            ListMarkerConstruct::CustomPrefix(_) => "left",
+        };
+        let _ = write!(out, r#"<w:tabs><w:tab w:val="{tab_kind}" w:pos="{indent_left}"/>"#);
+        if let Some((tab_pos, leader, _)) = right_tab {
             let leader_attr = match leader {
                 word_construct::model::TabLeaderIr::None => "",
                 word_construct::model::TabLeaderIr::Dot => r#" w:leader="dot""#,
@@ -288,77 +330,57 @@ impl<'a> DocxWriter<'a> {
                 word_construct::model::TabLeaderIr::Hyphen => r#" w:leader="hyphen""#,
                 word_construct::model::TabLeaderIr::Underscore => r#" w:leader="underscore""#,
             };
-            format!(
-                r#"<w:tabs><w:tab w:val="num" w:pos="{indent_left}"/><w:tab w:val="right"{leader_attr} w:pos="{tab_pos}"/></w:tabs>"#
-            )
-        } else {
-            format!(r#"<w:tabs><w:tab w:val="num" w:pos="{indent_left}"/></w:tabs>"#)
-        };
-        // Honor semantic `sticky` (`<w:keepNext/>`) and `!breakable` (`<w:keepLines/>`) instead of
-        // forcing multi-line items or parent stems of breakable child grids onto the next page.
-        let keep_next_xml = match (style.sticky, !style.breakable) {
-            (true, true) => "<w:keepNext/><w:keepLines/>",
-            (true, false) => "<w:keepNext/>",
-            (false, true) => "<w:keepLines/>",
-            (false, false) => "",
-        };
-        let before_dxa = self.doc.solved_before_dxa(id).unwrap_or(ctx.before_dxa);
-        let num_id = ctx.num_id;
-        let mark_rpr_sz = paragraph_mark_rpr_sz_half_pt(content);
+            let _ = write!(out, r#"<w:tab w:val="right"{leader_attr} w:pos="{tab_pos}"/>"#);
+        }
+        out.push_str("</w:tabs>");
+        Self::render_auto_spacing(plan.as_ref(), out);
+        let _ = write!(out,
+            r#"<w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="{line_dxa}" w:lineRule="{rule}"/><w:ind w:left="{indent_left}" w:hanging="{hanging_dxa}" w:right="{right_dxa}"/>"#);
+        Self::render_jc(style.align, out);
+        if let Some(sz) = paragraph_mark_rpr_sz_half_pt(content) {
+            let _ = write!(out, r#"<w:rPr><w:sz w:val="{sz}"/><w:szCs w:val="{sz}"/></w:rPr>"#);
+        }
+        out.push_str("</w:pPr>");
+        let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
+        if let ListMarkerConstruct::CustomPrefix(prefix) = ctx.marker {
+            self.render_list_prefix(ctx, prefix, content, out);
+            out.push_str("<w:r><w:tab/></w:r>");
+        }
+        let prev_right_tab = self.in_right_tab_paragraph;
+        self.in_right_tab_paragraph = has_wide_space;
+        self.render_paragraph_inlines(content, plan, out);
+        self.in_right_tab_paragraph = prev_right_tab;
+        if is_only_inline_equation(content) {
+            out.push_str("<w:r><w:t>&#8203;</w:t></w:r>");
+        }
+        if let Some(id) = bm_id {
+            Self::emit_bookmark_end(id, out);
+        }
+        out.push_str("</w:p>");
+    }
 
-        out.push_str("<w:p><w:pPr>");
-        match ctx.marker {
-            ListMarkerConstruct::CustomPrefix(prefix) => {
-                let _ = write!(
-                    out,
-                    r#"{keep_next_xml}<w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="{line_dxa}" w:lineRule="auto"/><w:ind w:left="{indent_left}" w:hanging="{hanging_dxa}"/>{tabs_xml}"#
-                );
-                if let Some(sz_val) = mark_rpr_sz {
-                    let _ = write!(
-                        out,
-                        r#"<w:rPr><w:sz w:val="{sz_val}"/><w:szCs w:val="{sz_val}"/></w:rPr>"#
-                    );
-                }
-                out.push_str("</w:pPr>");
-                let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
-                let _ = write!(
-                    out,
-                    r#"<w:r><w:t xml:space="preserve">{} </w:t></w:r>"#,
-                    escape_xml(prefix)
-                );
-                let prev_right_tab = self.in_right_tab_paragraph;
-                self.in_right_tab_paragraph = has_wide_space;
-                self.render_inlines(content, out);
-                self.in_right_tab_paragraph = prev_right_tab;
-                if let Some(id) = bm_id {
-                    Self::emit_bookmark_end(id, out);
-                }
-                out.push_str("</w:p>");
-            }
-            ListMarkerConstruct::NumberedLevel(num_ilvl) => {
-                let _ = write!(
-                    out,
-                    r#"{keep_next_xml}<w:numPr><w:ilvl w:val="{num_ilvl}"/><w:numId w:val="{num_id}"/></w:numPr>{tabs_xml}<w:spacing w:before="{before_dxa}" w:after="{after_dxa}" w:line="{line_dxa}" w:lineRule="auto"/><w:ind w:left="{indent_left}" w:hanging="{hanging_dxa}"/>"#
-                );
-                if let Some(sz_val) = mark_rpr_sz {
-                    let _ = write!(
-                        out,
-                        r#"<w:rPr><w:sz w:val="{sz_val}"/><w:szCs w:val="{sz_val}"/></w:rPr>"#
-                    );
-                }
-                out.push_str("</w:pPr>");
-                let bm_id = bookmark.map(|bm| self.emit_bookmark_start(bm, out));
-                let prev_right_tab = self.in_right_tab_paragraph;
-                self.in_right_tab_paragraph = has_wide_space;
-                self.render_inlines(content, out);
-                self.in_right_tab_paragraph = prev_right_tab;
-                if is_only_inline_equation(content) {
-                    out.push_str("<w:r><w:t>&#8203;</w:t></w:r>");
-                }
-                if let Some(id) = bm_id {
-                    Self::emit_bookmark_end(id, out);
-                }
-                out.push_str("</w:p>");
+    fn render_list_prefix(
+        &self,
+        ctx: &ListItemConstruct<'_>,
+        prefix: &str,
+        content: &[InlineNode],
+        out: &mut String,
+    ) {
+        if ctx.marker_runs.is_empty() {
+            // Older IR has no label runs. At least match the body size and family.
+            let first = content.iter().find_map(|node| match node {
+                InlineNode::Text(run) => Some(run),
+                _ => None,
+            });
+            self.render_text_run(&TextRunIr {
+                text: prefix.into(),
+                font_size_pt: first.and_then(|run| run.font_size_pt),
+                font_family: first.and_then(|run| run.font_family.clone()),
+                ..Default::default()
+            }, out);
+        } else {
+            for run in ctx.marker_runs {
+                self.render_text_run(run, out);
             }
         }
     }
@@ -412,9 +434,10 @@ impl<'a> DocxWriter<'a> {
             ListMarkerConstruct::CustomPrefix(prefix) => {
                 let _ = write!(
                     out,
-                    r#"<w:spacing w:before="{before_dxa}" w:after="0" w:line="220" w:lineRule="auto"/><w:ind w:left="{marker_left_dxa}"/></w:pPr><w:r><w:t>{}</w:t></w:r></w:p>"#,
-                    escape_xml(prefix)
+                    r#"<w:spacing w:before="{before_dxa}" w:after="0" w:line="220" w:lineRule="auto"/><w:ind w:left="{marker_left_dxa}"/></w:pPr>"#,
                 );
+                self.render_list_prefix(ctx, prefix, &[], out);
+                out.push_str("</w:p>");
             }
             ListMarkerConstruct::NumberedLevel(num_ilvl) => {
                 let num_id = ctx.num_id;

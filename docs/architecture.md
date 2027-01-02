@@ -74,6 +74,7 @@ Converting Typst to editable Microsoft Word documents spans a fundamental gap be
 | `docx-writer` | `crates/docx-writer/` | Pure OpenXML and OPC ZIP serializer. Emits `[Content_Types].xml`, `_rels/.rels`, `word/document.xml`, `word/styles.xml`, `word/numbering.xml`, `word/settings.xml`, `word/footnotes.xml`, `word/header*.xml`, `word/footer*.xml`, `word/fontTable.xml`, `word/_rels/fontTable.xml.rels`, `word/fonts/*.odttf`, and `word/media/*`. |
 | `typst2word-wasm` | `crates/wasm/` | `wasm-bindgen` bindings exposing `WasmWorkspace` for browser Web Workers, virtual file trees, `@preview` package caching, OpenXML inspection, and `.docx` export. |
 | `visual-test` | `crates/visual-test/` | Single-variable visual parity harness (`visual-test-cli`) and native macOS `gpui-kit` visual inspection studio (`visual-test-gui`). |
+| [`ooxml-typst`](../crates/ooxml-typst/README.md) | `crates/ooxml-typst/` | Standalone inspection CLI and library. Converts WordprocessingML to and from a Typst-style DSL and traces inherited DOCX formatting through the XML tree. The inspector builds it on demand. It stays outside the conversion and WASM dependency graphs. |
 
 ---
 
@@ -86,3 +87,14 @@ Converting Typst to editable Microsoft Word documents spans a fundamental gap be
    - `DocumentIr::reference_layout: BTreeMap<NodeId, NodeReferenceLayout>` (1-to-N page fragments, vertical spans, line baselines, inter-block flow measures)
 3. **Structural Normalization (`normalize_document_ir`)**: Runs at the end of `extract` to canonicalize bookmark anchors, clean redundant page breaks, coalesce adjacent compatible `TextRunIr` spans, and merge cross-page split `Container` and `CodeBlock` fragments (matching by `NodeOrigin.typst_location` first, with cross-page continuity fallback when Typst omits `Tag::Start` on continuation pages).
 4. **Verbatim Font Preservation**: Neither `extract` nor `word-construct` silently renames user-requested font families; realized family names are preserved verbatim in `<w:rFonts>` while embedding or emitting `<w:altName>` fallbacks and explicit diagnostics.
+
+## 5. How a paragraph reaches Word
+
+1. [Baseline extraction](../crates/extract/src/elements/paragraph/metrics.rs) groups text by its measured Typst line. A superscript can start a line, so its characters belong to the closest adjacent text baseline. The script does not increase the measured line count.
+2. [Inline measurement](../crates/word-construct/src/objects/paragraph/measure.rs) uses the same rounded font sizes and twip tracking as the writer. A measured equation or image consumes horizontal space while remaining a single editable object. Bookmarks consume no space.
+3. [Spacing](../crates/word-construct/src/objects/paragraph/spacing.rs) checks the text and the token boundaries of each line. [Origin matching](../crates/word-construct/src/objects/paragraph/origins.rs) uses shaped Typst coordinates for left-aligned and justified CJK text. It rounds the accumulated position error to Word twips and preserves runs inside Latin words. A paragraph with verified mixed-script geometry uses explicit spacing and disables Word’s automatic CJK/Latin gaps locally. If positions are missing, the solver falls back to verified line lengths or predicted breaks. It never inserts hard breaks.
+4. [Punctuation](../crates/word-construct/src/objects/paragraph/punctuation.rs) measures ink clearance from `FontFaceMetricsIr.glyphs` in font design units. Missing glyphs use a half-em budget. Word’s `doNotCompress` setting stays in effect. Word for Mac still tightens adjacent punctuation such as `》，` and `（《`. The two tokens share a single gap, including across formatting changes. A second compression cannot consume that gap again.
+5. [Vertical spacing](../crates/word-construct/src/pipeline/flow_spacing.rs) computes the distance between neighboring baselines from the line boxes, borders and paragraph spacing. The default page policy preserves the original page margins.
+6. [Frame height](../crates/word-construct/src/table/frame_height.rs) reserves the requested extent of a fixed or page-filling block. Word adds cell padding to a minimum row height. Subtract that padding when producing the row height. When a page starts halfway through a paragraph, leave it intact and apply the measured trailing space at the end of the frame.
+
+Use the [Word layout regression](testing-and-visual-parity.md#manual-word-layout-regression) to check the resulting line breaks and frame edges after changing any of these stages.
